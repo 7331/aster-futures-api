@@ -83,14 +83,16 @@ class AsterStreams:
         self._closed.set()
         await asyncio.gather(*(connection.close() for connection in self._connections))
 
-    async def stream_mark_prices(self) -> AsyncGenerator[MarkPriceUpdate]:
-        messages = self._stream(
+    def stream_mark_price_batches(self) -> AsyncGenerator[list[MarkPriceUpdate]]:
+        return self._stream(
             ("!markPrice@arr@1s",),
             label="mark",
             message_type=MarkPriceMessage,
             idle_seconds=MARK_TIMEOUT_SECONDS,
         )
-        async with aclosing(messages):
+
+    async def stream_mark_prices(self) -> AsyncGenerator[MarkPriceUpdate]:
+        async with aclosing(self.stream_mark_price_batches()) as messages:
             async for updates in messages:
                 for update in updates:
                     yield update

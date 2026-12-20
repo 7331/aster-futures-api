@@ -51,6 +51,7 @@ Each stream iterator opens a separate WebSocket. Consume it promptly. Use `conte
 | Iterator | Returns | Time without a valid message before reconnecting |
 | --- | --- | --- |
 | `stream_mark_prices()` | One mark at a time across all contracts | 5 seconds |
+| `stream_mark_price_batches()` | One validated list per all-contract mark message | 5 seconds |
 | `stream_book_tickers()` | Bid and ask updates across all contracts | 15 seconds |
 | `stream_minute_klines(("BTCUSDT", "ETHUSDT"))` | Candle updates for the requested symbols, including open candles | 120 seconds per connection |
 | `stream_liquidations()` | Liquidation events | Transport heartbeat only, since long quiet periods are normal |

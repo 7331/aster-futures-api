@@ -44,6 +44,9 @@ class AsterService:
     def stream_mark_prices(self) -> AsyncGenerator[MarkPriceUpdate]:
         return self._streams.stream_mark_prices()
 
+    def stream_mark_price_batches(self) -> AsyncGenerator[list[MarkPriceUpdate]]:
+        return self._streams.stream_mark_price_batches()
+
     def stream_book_tickers(self) -> AsyncGenerator[BookTickerUpdate]:
         return self._streams.stream_book_tickers()
 
