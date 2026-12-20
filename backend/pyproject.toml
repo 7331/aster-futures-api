@@ -1,0 +1,92 @@
+[project]
+name = "aster-futures-api"
+version = "0.1.0"
+description = "Async Aster Futures V3 quotes, market streams and signed trading"
+requires-python = ">=3.15"
+dependencies = [
+    "httpx>=0.28.1",
+    "pydantic>=2.12",
+    "stamina>=25.1.0",
+    "structlog>=26.1.0",
+    "websockets>=17.3",
+]
+
+[project.optional-dependencies]
+cli = ["typer>=0.27.3"]
+signing = ["eth-account>=0.14.0"]
+
+[project.scripts]
+aster = "aster_futures_api.__main__:main"
+
+[dependency-groups]
+dev = [
+    "aster-futures-api[cli,signing]",
+    "ruff>=0.17.3",
+    "ty>=0.0.84",
+    "import-linter>=2.17",
+    "deptry>=0.25.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+exclude-newer = "7 days"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.ruff]
+line-length = 120
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = ["D", "CPY", "COM812", "TC001", "TC002", "TC003", "EM101", "EM102", "TRY003"]
+
+[tool.ruff.lint.pylint]
+max-positional-args = 1
+max-args = 8
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "Use a real type, or parse the value at the boundary."
+"typing.cast".msg = "Fix the type, or parse the value at the boundary."
+"os.environ".msg = "Read environment variables only through pydantic-settings."
+"os.getenv".msg = "Read environment variables only through pydantic-settings."
+
+[tool.ty.environment]
+python-version = "3.15"
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+missing-type-argument = "error"
+redundant-condition-strict = "error"
+blanket-ignore-comment = "error"
+disjoint-cast = "error"
+missing-override-decorator = "error"
+unused-ignore-comment = "warn"
+
+[tool.importlinter]
+root_package = "aster_futures_api"
+
+[[tool.importlinter.contracts]]
+name = "Commands use services, services use REST and WebSocket clients"
+type = "layers"
+containers = ["aster_futures_api"]
+layers = ["__main__", "cli", "service", "client | websocket", "shared_transport | signing", "schemas | configuration"]
+
+[[tool.importlinter.contracts]]
+name = "CLI access goes through the service"
+type = "forbidden"
+source_modules = ["aster_futures_api.cli"]
+forbidden_modules = ["aster_futures_api.client", "aster_futures_api.websocket", "aster_futures_api.signing"]
+allow_indirect_imports = true

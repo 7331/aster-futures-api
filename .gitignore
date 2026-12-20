@@ -1,0 +1,6 @@
+.venv/
+.ruff_cache/
+.import_linter_cache/
+__pycache__/
+dist/
+*.env

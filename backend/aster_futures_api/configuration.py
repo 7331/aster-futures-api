@@ -1,0 +1,13 @@
+from typing import Final
+
+ASTER_FUTURES_URL: Final = "https://fapi.asterdex.com"
+ASTER_STREAM_URL: Final = "wss://fstream.asterdex.com/stream?streams="
+PUBLIC_READ_ATTEMPTS: Final = 3
+STREAM_PING_SECONDS: Final = 15
+STREAM_OPEN_TIMEOUT_SECONDS: Final = 30
+STREAM_RECONNECT_SECONDS: Final = 3
+STREAM_MAXIMUM_RECONNECT_SECONDS: Final = 30
+MARK_TIMEOUT_SECONDS: Final = 5
+BOOK_TIMEOUT_SECONDS: Final = 15
+KLINE_TIMEOUT_SECONDS: Final = 120
+BAD_MESSAGE_REPORT_SECONDS: Final = 600
