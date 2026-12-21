@@ -1,38 +1,35 @@
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import Field, StrictInt
+from pydantic import Field, PositiveInt, StrictInt
 
 from aster_futures_api.account.enums import MarginType
 from aster_futures_api.enums import OrderSide, PositionSide
-from aster_futures_api.models import Body, Query, Response, Symbol
+from aster_futures_api.models import Parameters, Response, Symbol
 
 
-class TradesQuery(Query):
-    symbol: Symbol
-    limit: StrictInt = Field(gt=0)
-    start_time_milliseconds: StrictInt | None = Field(default=None, ge=0, serialization_alias="startTime")
+class TradesQuery(Parameters):
+    limit: PositiveInt
+    start_time_milliseconds: int | None = Field(None, ge=0, serialization_alias="startTime")
 
 
-class MarginTypeBody(Body):
-    symbol: Symbol
+class MarginTypeBody(Parameters):
     margin_type: MarginType
 
 
-class LeverageBody(Body):
-    symbol: Symbol
-    leverage: StrictInt = Field(gt=0)
+class LeverageBody(Parameters):
+    leverage: PositiveInt
 
 
 class MarginTypeChange(Response):
     code: Literal[200, "200"]
-    message: str | None = Field(default=None, validation_alias="msg")
+    message: str | None = Field(None, validation_alias="msg")
 
 
 class LeverageChange(Response):
     symbol: Symbol
     leverage: StrictInt = Field(gt=0)
-    maximum_notional_value: Decimal | None = Field(default=None, validation_alias="maxNotionalValue")
+    maximum_notional_value: Decimal | None = Field(None, validation_alias="maxNotionalValue")
 
 
 class AssetBalance(Response):

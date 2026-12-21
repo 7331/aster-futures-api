@@ -1,10 +1,10 @@
 from datetime import UTC, datetime
-from typing import Annotated
+from math import inf
 from urllib.parse import urlencode
 
 import httpx
 from httpx_retries import Retry, RetryTransport
-from pydantic import Field, FiniteFloat, SecretStr, TypeAdapter
+from pydantic import SecretStr
 lazy from eth_account import Account
 
 
@@ -54,7 +54,8 @@ class Signer:
 def open_httpx_client(
     *, signer: Signer | None = None, timeout_seconds: float = 15, transport: httpx.AsyncBaseTransport | None = None
 ) -> httpx.AsyncClient:
-    timeout_seconds = TypeAdapter(Annotated[FiniteFloat, Field(gt=0)]).validate_python(timeout_seconds)
+    if not 0 < timeout_seconds < inf:
+        raise ValueError("The HTTP timeout must be a positive, finite number of seconds")
     if signer is None:
         transport = RetryTransport(
             transport=transport,

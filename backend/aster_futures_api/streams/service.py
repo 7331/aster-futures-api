@@ -1,8 +1,7 @@
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
-from typing import Annotated
 
-from pydantic import Field, JsonValue, TypeAdapter
+from pydantic import validate_call
 
 from aster_futures_api.models import Symbol
 from aster_futures_api.streams.client import StreamClient, Subscription
@@ -12,7 +11,6 @@ from aster_futures_api.streams.models import (
     LiquidationEvent,
     MarkPriceUpdate,
     StreamEvent,
-    StreamMessage,
     StreamSettings,
 )
 
@@ -30,15 +28,13 @@ class StreamsAPI:
     async def aclose(self) -> None:
         await self.client.aclose()
 
-    def stream_mark_price(self, *, symbol: str) -> AsyncGenerator[MarkPriceUpdate]:
-        contract = TypeAdapter(Symbol).validate_python(symbol)
-        channel = f"{contract.lower()}@markPrice@1s"
+    @validate_call
+    def stream_mark_price(self, *, symbol: Symbol) -> AsyncGenerator[MarkPriceUpdate]:
+        channel = f"{symbol.lower()}@markPrice@1s"
         subscription = Subscription(
             client=self.client, channels=(channel,), label="mark", idle_seconds=self.configuration.mark_timeout_seconds
         )
-        return subscription.stream_updates(
-            message_type=StreamMessage[MarkPriceUpdate], select=subscription.select_recent
-        )
+        return subscription.stream_updates(MarkPriceUpdate.model_validate)
 
     def stream_mark_price_batches(self) -> AsyncGenerator[tuple[MarkPriceUpdate, ...]]:
         subscription = Subscription(
@@ -47,9 +43,7 @@ class StreamsAPI:
             label="mark",
             idle_seconds=self.configuration.mark_timeout_seconds,
         )
-        return subscription.stream_updates(
-            message_type=StreamMessage[tuple[JsonValue, ...]], select=subscription.select_marks
-        )
+        return subscription.stream_updates(subscription.select_marks)
 
     async def stream_mark_prices(self) -> AsyncGenerator[MarkPriceUpdate]:
         async with aclosing(self.stream_mark_price_batches()) as batches:
@@ -66,20 +60,18 @@ class StreamsAPI:
             label="book_ticker",
             idle_seconds=self.configuration.book_timeout_seconds,
         )
-        return subscription.stream_updates(
-            message_type=StreamMessage[BookTickerUpdate], select=subscription.select_recent
-        )
+        return subscription.stream_updates(BookTickerUpdate.model_validate)
 
     def stream_liquidations(self) -> AsyncGenerator[LiquidationEvent]:
-        subscription = Subscription(
-            client=self.client, channels=("!forceOrder@arr",), label="liquidation", idle_seconds=None
-        )
-        return subscription.stream_updates(message_type=StreamMessage[LiquidationEvent], select=lambda event: event)
+        subscription = Subscription(client=self.client, channels=("!forceOrder@arr",), label="liquidation")
+        return subscription.stream_updates(LiquidationEvent.model_validate)
 
-    def stream_minute_klines(self, *, symbols: Sequence[str]) -> AsyncGenerator[KlineEvent]:
-        contracts = TypeAdapter(Annotated[tuple[Symbol, ...], Field(min_length=1)]).validate_python(symbols)
-        channels = tuple(dict.fromkeys(f"{symbol.lower()}@kline_1m" for symbol in contracts))
+    @validate_call
+    def stream_minute_klines(self, *, symbols: Sequence[Symbol]) -> AsyncGenerator[KlineEvent]:
+        if not symbols:
+            raise ValueError("A minute candle subscription needs at least one symbol")
+        channels = tuple(dict.fromkeys(f"{symbol.lower()}@kline_1m" for symbol in symbols))
         subscription = Subscription(
             client=self.client, channels=channels, label="kline", idle_seconds=self.configuration.kline_timeout_seconds
         )
-        return subscription.stream_updates(message_type=StreamMessage[KlineEvent], select=subscription.select_recent)
+        return subscription.stream_updates(KlineEvent.model_validate)

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from ssl import SSLCertVerificationError
 from urllib.parse import quote
 
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 import structlog
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.client import process_exception
@@ -13,8 +13,8 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedOK, WebSocke
 
 from aster_futures_api.streams.enums import StreamEventKind
 from aster_futures_api.streams.models import (
-    BookTickerUpdate,
     KlineEvent,
+    MarketUpdate,
     MarkPriceUpdate,
     StreamEvent,
     StreamMessage,
@@ -62,7 +62,12 @@ class StreamClient:
 
 class Subscription:
     def __init__(
-        self, *, client: StreamClient, channels: tuple[str, ...], label: str, idle_seconds: int | None
+        self,
+        *,
+        client: StreamClient,
+        channels: tuple[str, ...],
+        label: str,
+        idle_seconds: int | None = None,
     ) -> None:
         self.client = client
         self.configuration = client.configuration
@@ -91,9 +96,7 @@ class Subscription:
             )
             self.next_warning = now + self.configuration.warning_interval_seconds
 
-    def rejection_reason(
-        self, update: MarkPriceUpdate | BookTickerUpdate | KlineEvent, *, now_milliseconds: int
-    ) -> str | None:
+    def rejection_reason(self, update: MarketUpdate, *, now_milliseconds: int) -> str | None:
         age = abs(now_milliseconds - update.event_time_milliseconds)
         if self.idle_seconds is not None and age > self.idle_seconds * 1_000:
             return "stale"
@@ -101,15 +104,26 @@ class Subscription:
             return "out_of_order"
         return None
 
-    def select_recent[Update: MarkPriceUpdate | BookTickerUpdate | KlineEvent](self, update: Update) -> Update | None:
+    def accept_update(self, update: MarketUpdate, *, channel: str) -> bool:
+        match update:
+            case MarkPriceUpdate() if channel != f"{update.symbol.lower()}@markPrice@1s":
+                self.report_bad_message(reason="unexpected_symbol")
+                return False
+            case KlineEvent() if (
+                update.symbol != update.kline.symbol
+                or channel != f"{update.symbol.lower()}@kline_{update.kline.interval}"
+            ):
+                self.report_bad_message(reason="unexpected_symbol")
+                return False
         now_milliseconds = round(datetime.now(UTC).timestamp() * 1_000)
         if reason := self.rejection_reason(update, now_milliseconds=now_milliseconds):
             self.report_bad_message(reason=reason)
-            return None
+            return False
         self.last_event_times[update.symbol] = update.event_time_milliseconds
-        return update
+        return True
 
-    def select_marks(self, updates: tuple[JsonValue, ...]) -> tuple[MarkPriceUpdate, ...] | None:
+    def select_marks(self, data: object) -> tuple[MarkPriceUpdate, ...] | None:
+        updates = TypeAdapter(list[JsonValue]).validate_python(data)
         if not updates:
             self.report_bad_message(reason="empty")
             return None
@@ -137,9 +151,7 @@ class Subscription:
                 self.report_bad_message(reason=reason, dropped=count)
         return tuple(recent.values()) if recent else None
 
-    async def stream_updates[Data, Value](
-        self, *, message_type: type[StreamMessage[Data]], select: Callable[[Data], Value | None]
-    ) -> AsyncGenerator[Value]:
+    async def connections(self) -> AsyncGenerator[ClientConnection]:
         while not self.client.closed.is_set():
             try:
                 connection = await self.client.connect_channel(self.url)
@@ -156,11 +168,7 @@ class Subscription:
                 self.reason = type(error).__name__
             else:
                 try:
-                    async with aclosing(
-                        self.read_updates(connection, message_type=message_type, select=select)
-                    ) as updates:
-                        async for update in updates:
-                            yield update
+                    yield connection
                 finally:
                     self.client.connections.discard(connection)
                     await connection.close()
@@ -195,68 +203,57 @@ class Subscription:
         )
         self.delay_seconds = self.configuration.reconnect_seconds
 
-    @staticmethod
-    async def receive_message(connection: ClientConnection, *, deadline: float | None) -> bytes:
-        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
-            raise TimeoutError
-        async with asyncio.timeout_at(deadline):
-            return await connection.recv(decode=False)
-
-    async def read_updates[Data, Value](
-        self,
-        connection: ClientConnection,
-        *,
-        message_type: type[StreamMessage[Data]],
-        select: Callable[[Data], Value | None],
-    ) -> AsyncGenerator[Value]:
-        first_message = True
+    async def receive_message(self, connection: ClientConnection, *, deadline: float | None) -> StreamMessage | None:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.idle_seconds if self.idle_seconds is not None else None
-        while not self.client.closed.is_set():
+        while deadline is None or loop.time() < deadline:
             try:
-                raw = await self.receive_message(connection, deadline=deadline)
+                async with asyncio.timeout_at(deadline):
+                    raw = await connection.recv(decode=False)
             except TimeoutError:
-                self.reason = "idle_timeout"
-                self.report_event(kind=StreamEventKind.STALLED, reason=self.reason)
-                logger.warning(
-                    "stream_stalled", stream=self.label, channel=self.channels[0], idle_seconds=self.idle_seconds
-                )
-                return
+                break
             except ConnectionClosedOK:
                 self.reason = "normal_close"
-                return
+                return None
             except (ConnectionClosed, OSError) as error:
                 self.reason = type(error).__name__
-                return
+                return None
             if self.client.closed.is_set():
-                return
-            if (payload := self.parse_message(raw, message_type=message_type, select=select)) is None:
+                return None
+            try:
+                message = StreamMessage.model_validate_json(raw)
+            except ValidationError:
+                self.report_bad_message(reason="invalid")
                 continue
-            if first_message:
-                self.report_connected()
-                first_message = False
-            yield payload
-            if self.idle_seconds is not None:
-                deadline = loop.time() + self.idle_seconds
-
-    def parse_message[Data, Value](
-        self, raw: bytes, *, message_type: type[StreamMessage[Data]], select: Callable[[Data], Value | None]
-    ) -> Value | None:
-        try:
-            message = message_type.model_validate_json(raw)
-        except ValidationError:
-            self.report_bad_message(reason="invalid")
-            return None
-        if message.stream not in self.channels:
+            if message.stream in self.channels:
+                return message
             self.report_bad_message(reason="unexpected_stream")
-            return None
-        match message.data:
-            case MarkPriceUpdate(symbol=symbol) if message.stream != f"{symbol.lower()}@markPrice@1s":
-                self.report_bad_message(reason="unexpected_symbol")
-                return None
-            case KlineEvent(symbol=symbol, kline=kline) if (
-                symbol != kline.symbol or message.stream != f"{symbol.lower()}@kline_{kline.interval}"
-            ):
-                self.report_bad_message(reason="unexpected_symbol")
-                return None
-        return select(message.data)
+        self.reason = "idle_timeout"
+        self.report_event(kind=StreamEventKind.STALLED, reason=self.reason)
+        logger.warning("stream_stalled", stream=self.label, channel=self.channels[0], idle_seconds=self.idle_seconds)
+        return None
+
+    async def stream_updates[Update](self, parse: Callable[[object], Update | None]) -> AsyncGenerator[Update]:
+        loop = asyncio.get_running_loop()
+        async with aclosing(self.connections()) as connections:
+            async for connection in connections:
+                first_message = True
+                deadline = loop.time() + self.idle_seconds if self.idle_seconds is not None else None
+                while message := await self.receive_message(connection, deadline=deadline):
+                    try:
+                        update = parse(message.data)
+                    except ValidationError:
+                        self.report_bad_message(reason="invalid")
+                        continue
+                    match update:
+                        case None:
+                            continue
+                        case MarketUpdate() if not self.accept_update(update, channel=message.stream):
+                            continue
+                    if first_message:
+                        self.report_connected()
+                        first_message = False
+                    yield update
+                    if self.client.closed.is_set():
+                        return
+                    if self.idle_seconds is not None:
+                        deadline = loop.time() + self.idle_seconds

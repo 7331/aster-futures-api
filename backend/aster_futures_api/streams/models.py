@@ -1,7 +1,16 @@
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, StrictBool, StrictInt, WebsocketUrl, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    StrictBool,
+    StrictInt,
+    WebsocketUrl,
+    field_validator,
+)
 
 from aster_futures_api.enums import KlineInterval, OrderSide, OrderStatus, OrderType
 from aster_futures_api.models import Kline, Symbol
@@ -11,14 +20,14 @@ from aster_futures_api.streams.enums import StreamEventKind
 class StreamSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     stream_url: WebsocketUrl = WebsocketUrl("wss://fstream.asterdex.com/stream?streams=")
-    ping_interval_seconds: int = Field(default=15, gt=0)
-    open_timeout_seconds: int = Field(default=30, gt=0)
-    mark_timeout_seconds: int = Field(default=5, gt=0)
-    book_timeout_seconds: int = Field(default=15, gt=0)
-    kline_timeout_seconds: int = Field(default=120, gt=0)
-    reconnect_seconds: int = Field(default=3, gt=0)
-    maximum_reconnect_seconds: int = Field(default=30, gt=0)
-    warning_interval_seconds: int = Field(default=600, gt=0)
+    ping_interval_seconds: PositiveInt = 15
+    open_timeout_seconds: PositiveInt = 30
+    mark_timeout_seconds: PositiveInt = 5
+    book_timeout_seconds: PositiveInt = 15
+    kline_timeout_seconds: PositiveInt = 120
+    reconnect_seconds: PositiveInt = 3
+    maximum_reconnect_seconds: PositiveInt = 30
+    warning_interval_seconds: PositiveInt = 600
 
 
 class StreamEvent(BaseModel):
@@ -26,18 +35,21 @@ class StreamEvent(BaseModel):
     channels: tuple[str, ...]
     kind: StreamEventKind
     reason: str | None = None
-    dropped: NonNegativeInt = 0
+    dropped: int = 0
 
 
-class MarkPriceUpdate(BaseModel):
+class MarketUpdate(BaseModel):
     model_config = ConfigDict(validate_by_name=True, frozen=True, allow_inf_nan=False)
 
     event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
     symbol: Symbol = Field(validation_alias="s")
+
+
+class MarkPriceUpdate(MarketUpdate):
     mark_price: Decimal = Field(validation_alias="p", gt=0)
     index_price: Decimal = Field(validation_alias="i", ge=0)
-    funding_rate: Decimal | None = Field(default=None, validation_alias="r")
-    next_funding_time_milliseconds: StrictInt | None = Field(default=None, validation_alias="T", ge=0)
+    funding_rate: Decimal | None = Field(None, validation_alias="r")
+    next_funding_time_milliseconds: StrictInt | None = Field(None, validation_alias="T", ge=0)
 
     @field_validator("funding_rate", mode="before")
     @classmethod
@@ -68,21 +80,17 @@ class StreamKline(Kline):
     is_closed: StrictBool = Field(validation_alias="x")
 
 
-class KlineEvent(BaseModel):
-    event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
-    symbol: Symbol = Field(validation_alias="s")
+class KlineEvent(MarketUpdate):
     kline: StreamKline = Field(validation_alias="k")
 
 
-class BookTickerUpdate(BaseModel):
-    event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
-    symbol: Symbol = Field(validation_alias="s")
+class BookTickerUpdate(MarketUpdate):
     bid_price: Decimal = Field(validation_alias="b", ge=0)
     bid_quantity: Decimal = Field(validation_alias="B", ge=0)
     ask_price: Decimal = Field(validation_alias="a", ge=0)
     ask_quantity: Decimal = Field(validation_alias="A", ge=0)
 
 
-class StreamMessage[Payload](BaseModel):
+class StreamMessage(BaseModel):
     stream: str
-    data: Payload
+    data: object

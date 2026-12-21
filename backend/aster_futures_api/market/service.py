@@ -1,7 +1,5 @@
-from typing import Annotated
-
 import httpx
-from pydantic import Field, StrictInt, TypeAdapter
+from pydantic import PositiveInt, TypeAdapter, validate_call
 import structlog
 
 from aster_futures_api.market.models import (
@@ -19,7 +17,7 @@ from aster_futures_api.market.models import (
     OrderBook,
     PriceTicker,
 )
-from aster_futures_api.models import Kline, Query
+from aster_futures_api.models import Kline, Symbol
 
 logger = structlog.get_logger(__name__)
 
@@ -31,7 +29,7 @@ class MarketAPI:
     async def fetch_server_time(self) -> int:
         response = await self.httpx_client.get(url="/fapi/v3/time")
         response.raise_for_status()
-        timestamps = TypeAdapter(dict[str, Annotated[StrictInt, Field(gt=0)]]).validate_json(response.content)
+        timestamps = TypeAdapter(dict[str, PositiveInt]).validate_json(response.content, strict=True)
         server_time = timestamps["serverTime"]
         logger.info("server_time_fetched")
         return server_time
@@ -43,28 +41,28 @@ class MarketAPI:
         logger.info("exchange_information_fetched", symbols=len(exchange_information.symbols))
         return exchange_information
 
-    async def fetch_price(self, *, symbol: str) -> PriceTicker:
-        query = Query(symbol=symbol)
-        response = await self.httpx_client.get(url="/fapi/v3/ticker/price", params=query.to_params())
+    @validate_call
+    async def fetch_price(self, *, symbol: Symbol) -> PriceTicker:
+        response = await self.httpx_client.get(url="/fapi/v3/ticker/price", params={"symbol": symbol})
         response.raise_for_status()
         price_ticker = PriceTicker.model_validate_json(response.content)
-        logger.info("price_fetched", query=query)
+        logger.info("price_fetched", symbol=symbol)
         return price_ticker
 
-    async def fetch_mark(self, *, symbol: str) -> MarkPrice:
-        query = Query(symbol=symbol)
-        response = await self.httpx_client.get(url="/fapi/v3/premiumIndex", params=query.to_params())
+    @validate_call
+    async def fetch_mark(self, *, symbol: Symbol) -> MarkPrice:
+        response = await self.httpx_client.get(url="/fapi/v3/premiumIndex", params={"symbol": symbol})
         response.raise_for_status()
         mark_price = MarkPrice.model_validate_json(response.content)
-        logger.info("mark_fetched", query=query)
+        logger.info("mark_fetched", symbol=symbol)
         return mark_price
 
-    async def fetch_book(self, *, symbol: str) -> BookTicker:
-        query = Query(symbol=symbol)
-        response = await self.httpx_client.get(url="/fapi/v3/ticker/bookTicker", params=query.to_params())
+    @validate_call
+    async def fetch_book(self, *, symbol: Symbol) -> BookTicker:
+        response = await self.httpx_client.get(url="/fapi/v3/ticker/bookTicker", params={"symbol": symbol})
         response.raise_for_status()
         book_ticker = BookTicker.model_validate_json(response.content)
-        logger.info("book_fetched", query=query)
+        logger.info("book_fetched", symbol=symbol)
         return book_ticker
 
     async def fetch_order_book_depth(self, *, query: DepthQuery) -> OrderBook:

@@ -4,8 +4,8 @@ The application opens the HTTPX clients and constructs just the services it need
 
 ## Adding an endpoint
 
-1. Put queries, form bodies and replies in the domain's `models.py`. [Query, Body and Response](backend/aster_futures_api/models.py) provide the shared field names and serialization rules. Use explicit aliases for exchange abbreviations and include the unit in timestamp names.
-2. Add a keyword-only method in the domain's `service.py`. Make one HTTPX call with `params=query.to_params()` or `data=body.to_data()`. Call `response.raise_for_status()` and parse `response.content` with `model_validate_json` or `TypeAdapter.validate_json`.
+1. Put queries, form bodies and replies in the domain's `models.py`. [Parameters and Response](backend/aster_futures_api/models.py) provide the shared field names and serialization rules. Use explicit aliases for exchange abbreviations and include the unit in timestamp names.
+2. Add a keyword-only method in the domain's `service.py`. Pass a single symbol directly. For grouped fields use `params=query.to_params()` or `data=body.to_params()`. Call `response.raise_for_status()` and parse `response.content` with `model_validate_json` or `TypeAdapter.validate_json`.
 3. Log one successful result through structlog. Keep HTTPX exceptions intact. Exclude credentials, signatures and signed parameters from logs.
 4. Keep application decisions in the caller, including how to handle a mismatched order, how to size an entry and whether a quote is fresh enough to act on.
 

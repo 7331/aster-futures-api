@@ -6,34 +6,23 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints,
 type Symbol = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[\w-]*[^\W_][\w-]*$")]
 
 
-class Query(BaseModel):
+class Parameters(BaseModel):
     model_config = ConfigDict(
-        alias_generator=alias_generators.to_camel, validate_by_name=True, extra="forbid", frozen=True
+        alias_generator=alias_generators.to_camel,
+        validate_by_name=True,
+        extra="forbid",
+        strict=True,
+        frozen=True,
+        allow_inf_nan=False,
     )
 
-    symbol: Symbol | None = None
+    symbol: Symbol
 
     def to_params(self) -> dict[str, str | int]:
         return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
     def __structlog__(self) -> dict[str, str | int]:
         return self.to_params()
-
-
-class Body(BaseModel):
-    model_config = ConfigDict(
-        alias_generator=alias_generators.to_camel,
-        validate_by_name=True,
-        extra="forbid",
-        frozen=True,
-        allow_inf_nan=False,
-    )
-
-    def to_data(self) -> dict[str, str | int]:
-        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
-
-    def __structlog__(self) -> dict[str, str | int]:
-        return self.to_data()
 
 
 class Response(BaseModel):
@@ -46,7 +35,7 @@ class Response(BaseModel):
         hide_input_in_errors=True,
     )
 
-    code: Literal[200, "200"] | None = Field(default=None, exclude=True, repr=False)
+    code: Literal[200, "200"] | None = Field(None, exclude=True, repr=False)
 
 
 class Kline(BaseModel):
