@@ -5,8 +5,8 @@ description = "Async Aster Futures V3 quotes, market streams and signed trading"
 requires-python = ">=3.15"
 dependencies = [
     "httpx>=0.28.1",
+    "httpx-retries>=0.6.0",
     "pydantic>=2.12",
-    "stamina>=25.1.0",
     "structlog>=26.1.0",
     "websockets>=17.3",
 ]
@@ -111,15 +111,14 @@ layers = [
     "market | orders | streams | account.service",
     "account.authentication",
     "account.models",
-    "responses",
     "models | enums",
 ]
 
 [[tool.importlinter.contracts]]
-name = "Models are independent of network clients and services"
+name = "Models do not import services, signing or WebSocket connections"
 type = "forbidden"
 source_modules = ["aster_futures_api.models", "aster_futures_api.*.models"]
 forbidden_modules = [
-    "httpx", "websockets", "eth_account",
+    "websockets", "eth_account",
     "aster_futures_api.service", "aster_futures_api.*.service", "aster_futures_api.account.authentication",
 ]

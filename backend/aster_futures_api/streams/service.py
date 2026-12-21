@@ -1,17 +1,18 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
+from datetime import UTC, datetime
 from ssl import SSLCertVerificationError
-import time
+from typing import Annotated
 from urllib.parse import quote, urlsplit
 
-from pydantic import ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 import structlog
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.client import process_exception
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK, WebSocketException
 
-from aster_futures_api.models import normalize_symbol
+from aster_futures_api.models import Symbol, normalize_symbol
 from aster_futures_api.streams.enums import StreamEventKind
 from aster_futures_api.streams.models import (
     BookTickerUpdate,
@@ -26,14 +27,10 @@ from aster_futures_api.streams.models import (
     StreamUpdate,
 )
 
-log = structlog.get_logger(__name__)
-STREAM_PING_SECONDS = 15
-STREAM_OPEN_TIMEOUT_SECONDS = 30
+logger = structlog.get_logger(__name__)
 STREAM_RECONNECT_SECONDS = 3
 STREAM_MAXIMUM_RECONNECT_SECONDS = 30
 MARK_TIMEOUT_SECONDS = 5
-BOOK_TIMEOUT_SECONDS = 15
-KLINE_TIMEOUT_SECONDS = 120
 BAD_MESSAGE_REPORT_SECONDS = 600
 
 
@@ -59,7 +56,7 @@ class AsterStreamsAPI:
         self.openings: set[asyncio.Task[ClientConnection]] = set()
         self.closed = asyncio.Event()
 
-    async def close(self) -> None:
+    async def aclose(self) -> None:
         self.closed.set()
         for opening in tuple(self.openings):
             opening.cancel()
@@ -71,11 +68,11 @@ class AsterStreamsAPI:
 
     def stream_mark_price(self, *, symbol: str) -> AsyncGenerator[MarkPriceUpdate]:
         channel = f"{normalize_symbol(symbol).lower()}@markPrice@1s"
-        subscription = _Subscription(streams=self, channels=(channel,), label="mark", idle_seconds=MARK_TIMEOUT_SECONDS)
+        subscription = Subscription(streams=self, channels=(channel,), label="mark", idle_seconds=MARK_TIMEOUT_SECONDS)
         return subscription.stream_updates(message_type=MarkMessage, select=subscription.select_recent)
 
     def stream_mark_price_batches(self) -> AsyncGenerator[tuple[MarkPriceUpdate, ...]]:
-        subscription = _Subscription(
+        subscription = Subscription(
             streams=self, channels=("!markPrice@arr@1s",), label="mark", idle_seconds=MARK_TIMEOUT_SECONDS
         )
         return subscription.stream_updates(message_type=StreamMessage[MarkBatch], select=subscription.select_marks)
@@ -89,28 +86,23 @@ class AsterStreamsAPI:
                     yield update
 
     def stream_book_tickers(self) -> AsyncGenerator[BookTickerUpdate]:
-        subscription = _Subscription(
-            streams=self, channels=("!bookTicker",), label="book_ticker", idle_seconds=BOOK_TIMEOUT_SECONDS
-        )
+        subscription = Subscription(streams=self, channels=("!bookTicker",), label="book_ticker", idle_seconds=15)
         return subscription.stream_updates(
             message_type=StreamMessage[BookTickerUpdate], select=subscription.select_recent
         )
 
     def stream_liquidations(self) -> AsyncGenerator[LiquidationEvent]:
-        subscription = _Subscription(
-            streams=self, channels=("!forceOrder@arr",), label="liquidation", idle_seconds=None
-        )
+        subscription = Subscription(streams=self, channels=("!forceOrder@arr",), label="liquidation", idle_seconds=None)
         return subscription.stream_updates(message_type=StreamMessage[LiquidationEvent], select=lambda event: event)
 
     def stream_minute_klines(self, *, symbols: Sequence[str]) -> AsyncGenerator[KlineEvent]:
-        if not symbols or isinstance(symbols, str):
-            raise ValueError("Expected a sequence of futures symbols")
-        channels = tuple(dict.fromkeys(f"{normalize_symbol(symbol).lower()}@kline_1m" for symbol in symbols))
-        subscription = _Subscription(streams=self, channels=channels, label="kline", idle_seconds=KLINE_TIMEOUT_SECONDS)
+        contracts = TypeAdapter(Annotated[tuple[Symbol, ...], Field(min_length=1)]).validate_python(symbols)
+        channels = tuple(dict.fromkeys(f"{symbol.lower()}@kline_1m" for symbol in contracts))
+        subscription = Subscription(streams=self, channels=channels, label="kline", idle_seconds=120)
         return subscription.stream_updates(message_type=KlineMessage, select=subscription.select_kline)
 
 
-class _Subscription:
+class Subscription:
     def __init__(
         self, *, streams: AsterStreamsAPI, channels: tuple[str, ...], label: str, idle_seconds: int | None
     ) -> None:
@@ -126,7 +118,7 @@ class _Subscription:
         self.last_kline_times: dict[str, int] = {}
 
     async def open_connection(self, url: str) -> ClientConnection:
-        connection = await connect(url, ping_interval=STREAM_PING_SECONDS, open_timeout=STREAM_OPEN_TIMEOUT_SECONDS)
+        connection = await connect(url, ping_interval=15, open_timeout=30)
         self.streams.connections.add(connection)
         return connection
 
@@ -146,15 +138,15 @@ class _Subscription:
 
     def report_bad_message(self, *, reason: str, dropped: int = 1) -> None:
         self.report_event(kind=StreamEventKind.BAD_MESSAGE, reason=reason, dropped=dropped)
-        now = time.monotonic()
+        now = asyncio.get_running_loop().time()
         if now >= self.next_warning:
-            log.warning(
+            logger.warning(
                 "aster_stream_bad_message", stream=self.label, channel=self.channels[0], reason=reason, dropped=dropped
             )
             self.next_warning = now + BAD_MESSAGE_REPORT_SECONDS
 
     def select_recent[Update: StreamUpdate](self, update: Update) -> Update | None:
-        age = abs(time.time_ns() // 1_000_000 - update.event_time_milliseconds)
+        age = abs(round(datetime.now(UTC).timestamp() * 1_000) - update.event_time_milliseconds)
         if self.idle_seconds is not None and age > self.idle_seconds * 1_000:
             self.report_bad_message(reason="stale")
             return None
@@ -173,7 +165,7 @@ class _Subscription:
         if not updates:
             self.report_bad_message(reason="empty")
             return None
-        now = time.time_ns() // 1_000_000
+        now = round(datetime.now(UTC).timestamp() * 1_000)
         recent: dict[str, MarkPriceUpdate] = {}
         invalid = stale = duplicates = 0
         for update in updates:
@@ -226,7 +218,7 @@ class _Subscription:
     async def wait_to_reconnect(self) -> None:
         self.reconnecting = True
         self.report_event(kind=StreamEventKind.RECONNECTING, reason=self.reason)
-        log.warning(
+        logger.warning(
             "aster_stream_reconnecting",
             stream=self.label,
             channel=self.channels[0],
@@ -243,7 +235,7 @@ class _Subscription:
     def report_connected(self) -> None:
         kind = StreamEventKind.RECOVERED if self.reconnecting else StreamEventKind.CONNECTED
         self.report_event(kind=kind)
-        log.info(
+        logger.info(
             "aster_stream_recovered" if self.reconnecting else "aster_stream_connected",
             stream=self.label,
             channel=self.channels[0],
@@ -274,7 +266,7 @@ class _Subscription:
             except TimeoutError:
                 self.reason = "idle_timeout"
                 self.report_event(kind=StreamEventKind.STALLED, reason=self.reason)
-                log.warning(
+                logger.warning(
                     "aster_stream_stalled", stream=self.label, channel=self.channels[0], idle_seconds=self.idle_seconds
                 )
                 return

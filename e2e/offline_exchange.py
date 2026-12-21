@@ -1,24 +1,33 @@
 import asyncio
 from collections import deque
-from collections.abc import Mapping
 from decimal import Decimal
 from importlib.metadata import distribution
 from importlib.util import find_spec
 from secrets import token_hex
 from typing import override
 import unittest
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs
 
-from aster_futures_api.account.authentication import AsterRequestSigner
 from aster_futures_api.account.enums import MarginType
-from aster_futures_api.account.models import SignedRequest
-from aster_futures_api.enums import KlineInterval, OrderSide, PositionSide, RateLimitKind
+from aster_futures_api.account.models import AsterCredentials, LeverageBody, MarginTypeBody
+from aster_futures_api.enums import KlineInterval, OrderSide, PositionSide
 from aster_futures_api.lifespan import open_aster
-from aster_futures_api.market.models import ExchangeInformation, LimitOrderSizing
+from aster_futures_api.market.models import (
+    AggregateTradesQuery,
+    DepthQuery,
+    ExchangeInformation,
+    FundingRatesQuery,
+    KlinesQuery,
+    LimitOrderSizing,
+)
 from aster_futures_api.orders.enums import TimeInForce, WorkingType
-from aster_futures_api.orders.models import LimitOrderRequest, TrailingStopOrderRequest
-from aster_futures_api.orders.service import AsterOrderOutcomeUnknownError
-from aster_futures_api.responses import AsterApiError, AsterRateLimitedError, AsterUnavailableError, RateLimits
+from aster_futures_api.orders.models import (
+    CancelOrderBody,
+    ClientOrderQuery,
+    LimitOrderRequest,
+    OrderQuery,
+    TrailingStopOrderRequest,
+)
 from aster_futures_api.service import AsterAPI
 import httpx
 from pydantic import SecretStr
@@ -35,12 +44,6 @@ ORDER = LimitOrderRequest(
     time_in_force=TimeInForce.IMMEDIATE_OR_CANCEL,
     client_order_id="test-order",
 )
-
-
-class OfflineSigner:
-    def sign_request(self, parameters: Mapping[str, str], *, user_address: str) -> SignedRequest:
-        query = urlencode({**parameters, "user": user_address, "nonce": SENT * 1_000, "signature": "offline-marker"})
-        return SignedRequest(query=SecretStr(query), nonce_microseconds=SENT * 1_000)
 
 
 def order_reply(**changes: object) -> httpx.Response:
@@ -118,13 +121,14 @@ def listing_reply(*, step: str = "0.1") -> httpx.Response:
 class OfflineExchange(unittest.IsolatedAsyncioTestCase):
     @override
     async def asyncSetUp(self) -> None:
-        self.replies: deque[httpx.Response | BaseException] = deque()
+        self.replies: deque[httpx.Response] = deque()
+        self.next_failure: httpx.RequestError | None = None
         self.calls: list[str] = []
         self.queries: list[dict[str, list[str]]] = []
+        self.credentials = AsterCredentials(user_address=ADDRESS, private_key=SecretStr(token_hex(32)))
         self.services = await self.enterAsyncContext(
             open_aster(
-                signer=OfflineSigner(),
-                user_address=ADDRESS,
+                credentials=self.credentials,
                 base_url="https://exchange.invalid",
                 http_transport=httpx.MockTransport(self.respond),
             )
@@ -135,12 +139,14 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
 
     async def respond(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(f"{request.method} {request.url.path}")
-        self.queries.append(parse_qs((request.url.query or request.content).decode()))
+        target: bytes = request.extensions.get("target", request.url.raw_path)
+        data = target.partition(b"?")[2] if request.method == "GET" else request.content
+        self.queries.append(parse_qs(data.decode()))
         await asyncio.sleep(0)
-        reply = self.replies.popleft()
-        if isinstance(reply, BaseException):
-            raise reply
-        return reply
+        if failure := self.next_failure:
+            self.next_failure = None
+            raise failure
+        return self.replies.popleft()
 
     def test_library_has_no_command_entry_point(self) -> None:
         package = distribution("aster-futures-api")
@@ -159,75 +165,105 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await api.account.fetch_balances()
             with self.assertRaises(ValueError):
-                await api.orders.place_order(order=ORDER)
-            await api.streams.close()
+                await api.orders.place_order(body=ORDER)
+            await api.streams.aclose()
             self.assertFalse(client.is_closed)
         self.assertTrue(client.is_closed)
         self.assertEqual(self.calls, ["GET /fapi/v3/ticker/price"])
         self.assertEqual(self.queries, [{"symbol": [SYMBOL]}])
 
     async def test_owned_client_lifetime_and_credentials_are_shared(self) -> None:
-        async with open_aster(
-            signer=OfflineSigner(), user_address=ADDRESS, http_transport=httpx.MockTransport(self.respond)
-        ) as api:
+        async with open_aster(credentials=self.credentials, http_transport=httpx.MockTransport(self.respond)) as api:
             client = api.market.httpx_client
+            self.assertIs(type(client), httpx.AsyncClient)
             self.assertIs(api.orders.httpx_client, client)
             self.assertIs(api.account.httpx_client, client)
             self.assertFalse(client.is_closed)
         self.assertTrue(client.is_closed)
         self.assertTrue(api.streams.closed.is_set())
+        self.assertNotIn(
+            self.credentials.private_key.get_secret_value(), repr(self.credentials) + self.credentials.model_dump_json()
+        )
         with self.assertRaises(ValueError):
-            async with open_aster(signer=OfflineSigner()):
-                self.fail("Incomplete signing credentials created a session")
+            AsterCredentials(user_address="invalid", private_key=self.credentials.private_key)
         with self.assertRaises(ValueError):
-            async with open_aster(signer=OfflineSigner(), user_address="invalid"):
-                self.fail("An invalid user address created a session")
-
-    def test_optional_signer_masks_credentials_and_advances_nonce(self) -> None:
-        key = SecretStr(token_hex(32))
-        signer = AsterRequestSigner(private_key=key)
-        first = signer.sign_request({"symbol": SYMBOL}, user_address=ADDRESS)
-        second = signer.sign_request({"symbol": SYMBOL}, user_address=ADDRESS)
-        self.assertGreater(second.nonce_microseconds, first.nonce_microseconds)
-        fields = parse_qs(first.query.get_secret_value())
-        self.assertEqual(fields["signer"], [signer.address])
-        self.assertEqual(fields["nonce"], [str(first.nonce_microseconds)])
-        self.assertEqual(fields["user"], [ADDRESS])
-        self.assertEqual(fields["symbol"], [SYMBOL])
-        self.assertTrue(fields["signature"][0].startswith("0x"))
-        self.assertNotIn("signature", repr(first) + first.model_dump_json())
-        self.assertNotIn(key.get_secret_value(), repr(signer))
-
-    async def test_order_throttle_allows_market_data_and_reconciliation(self) -> None:
-        for status in (200, 400, 429):
-            self.calls.clear()
-            self.replies.extend(
-                [
-                    httpx.Response(status, json={"code": -1015}, headers={"Retry-After": "60"}),
-                    httpx.Response(200, json={"symbol": SYMBOL, "price": "42", "time": SENT}),
-                    order_reply(),
-                ]
-            )
             async with open_aster(
-                signer=OfflineSigner(), user_address=ADDRESS, http_transport=httpx.MockTransport(self.respond)
-            ) as api:
-                for _ in range(2):
-                    with self.assertRaises(AsterRateLimitedError) as raised:
-                        await api.orders.place_order(order=ORDER)
-                    self.assertIs(raised.exception.kind, RateLimitKind.ORDERS)
-                    self.assertGreater(raised.exception.retry_after_seconds, 59)
-                await api.market.fetch_price(symbol=SYMBOL)
-                await api.orders.fetch_order(symbol=SYMBOL, order_id=7)
-            self.assertEqual(self.calls, ["POST /fapi/v3/order", "GET /fapi/v3/ticker/price", "GET /fapi/v3/order"])
+                credentials=AsterCredentials(
+                    user_address=ADDRESS, agent_address=ADDRESS, private_key=self.credentials.private_key
+                )
+            ):
+                self.fail("A mismatched agent address opened a signed session")
+
+    async def test_signing_is_confined_to_authenticated_requests(self) -> None:
+        self.replies.extend(
+            [
+                httpx.Response(200, json=[]),
+                httpx.Response(200, json=[]),
+                httpx.Response(200, json={"symbol": SYMBOL, "price": "42", "time": SENT}),
+            ]
+        )
+        await self.account.fetch_balances()
+        await self.account.fetch_balances()
+        await self.market.fetch_price(symbol=SYMBOL)
+        first, second, public = self.queries
+        self.assertEqual(public, {"symbol": [SYMBOL]})
+        self.assertGreater(int(second["nonce"][0]), int(first["nonce"][0]))
+        self.assertEqual(first["signer"], second["signer"])
+        self.assertEqual(first["user"], [ADDRESS])
+        self.assertTrue(first["signature"][0].startswith("0x"))
+
+    async def test_only_the_expected_host_and_api_path_can_receive_signed_requests(self) -> None:
+        for destination in (
+            "https://other.invalid/fapi/v3/order",
+            "https://exchange.invalid:8000/fapi/v3/balance",
+            "http://exchange.invalid/fapi/v3/balance",
+            "https://exchange.invalid/somewhere",
+        ):
+            with self.assertRaises(ValueError):
+                self.account.authentication(httpx.Request("GET", destination))
+        self.assertFalse(self.calls)
+
+    async def test_public_rate_limits_preserve_retry_headers_without_retry(self) -> None:
+        for status in (418, 429):
+            response = httpx.Response(status, headers={"Retry-After": "60"})
+            self.replies.append(response)
+            with self.assertRaises(httpx.HTTPStatusError) as failure:
+                await self.market.fetch_price(symbol=SYMBOL)
+            self.assertIs(failure.exception.response, response)
+            self.assertEqual(failure.exception.response.headers["Retry-After"], "60")
+        self.assertEqual(self.calls, ["GET /fapi/v3/ticker/price"] * 2)
+
+    async def test_http_status_errors_preserve_the_original_response(self) -> None:
+        for response in (
+            httpx.Response(400, json={"code": -2013}),
+            httpx.Response(403),
+            httpx.Response(418, headers={"Retry-After": "120"}),
+            httpx.Response(429, json={"code": -1015}),
+            httpx.Response(503),
+        ):
+            self.replies.append(response)
+            with self.assertRaises(httpx.HTTPStatusError) as failure:
+                await self.orders.place_order(body=ORDER)
+            self.assertIs(failure.exception.response, response)
+            self.assertEqual(failure.exception.request.method, "POST")
+        self.assertEqual(self.calls, ["POST /fapi/v3/order"] * 5)
 
     async def test_signed_call_does_not_follow_redirects_or_retry(self) -> None:
         self.replies.append(httpx.Response(307, headers={"Location": "https://other.invalid"}))
-        with self.assertRaises(AsterOrderOutcomeUnknownError):
-            await self.orders.place_order(order=ORDER)
+        with self.assertRaises(httpx.HTTPStatusError):
+            await self.orders.place_order(body=ORDER)
         self.replies.append(httpx.Response(504))
-        with self.assertRaises(AsterUnavailableError):
+        with self.assertRaises(httpx.HTTPStatusError):
             await self.account.fetch_balances()
         self.assertEqual(self.calls, ["POST /fapi/v3/order", "GET /fapi/v3/balance"])
+
+    async def test_signed_connection_failures_are_unchanged(self) -> None:
+        for error in (httpx.ConnectError("unavailable"), httpx.ReadTimeout("unconfirmed")):
+            self.next_failure = error
+            with self.assertRaises(httpx.HTTPError) as failure:
+                await self.orders.place_order(body=ORDER)
+            self.assertIs(failure.exception, error)
+        self.assertEqual(self.calls, ["POST /fapi/v3/order"] * 2)
 
     async def test_trailing_stop_matches_its_original_type_after_triggering(self) -> None:
         request = TrailingStopOrderRequest(
@@ -258,43 +294,37 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             {"timeInForce": "IOC"},
         ):
             self.replies.append(order_reply(**(terms | mismatched)))
-            found = await self.orders.fetch_order(symbol=SYMBOL, order_id=7)
+            found = await self.orders.fetch_order(query=OrderQuery(symbol=SYMBOL, order_id=7))
             with self.assertRaises(ValueError):
                 found.require_lookup(order=request, sent_at_milliseconds=SENT)
         self.replies.append(order_reply(**terms))
-        filled = await self.orders.fetch_order(symbol=SYMBOL, order_id=7)
+        filled = await self.orders.fetch_order(query=OrderQuery(symbol=SYMBOL, order_id=7))
         filled.require_lookup(order=request, sent_at_milliseconds=SENT)
         self.assertTrue(filled.is_settled)
 
     async def test_uncertain_submission_is_sent_exactly_once(self) -> None:
         for response in (
-            httpx.ReadTimeout("offline-marker"),
-            httpx.Response(503),
-            httpx.Response(503, json={"code": -1003}),
             httpx.Response(200, json={"code": -1007}),
             httpx.Response(200, json={}),
-            order_reply(side="SELL"),
-            order_reply(positionSide="SHORT"),
-            order_reply(clientOrderId="another"),
-            order_reply(origQty="2"),
-            order_reply(executedQty="0.5"),
+            order_reply(time=None, side="SELL"),
+            order_reply(time=None, positionSide="SHORT"),
+            order_reply(time=None, clientOrderId="another"),
+            order_reply(time=None, origQty="2"),
+            order_reply(time=None, executedQty="0.5"),
             order_reply(time=SENT - 1),
-            order_reply(time=SENT + 10_001),
-            order_reply(type="MARKET"),
-            order_reply(origType="MARKET"),
-            order_reply(price="11"),
-            order_reply(timeInForce="GTC"),
-            order_reply(avgPrice="NaN"),
+            order_reply(time=2 * SENT),
+            order_reply(time=None, type="MARKET"),
+            order_reply(time=None, origType="MARKET"),
+            order_reply(time=None, price="11"),
+            order_reply(time=None, timeInForce="GTC"),
+            order_reply(time=None, avgPrice="NaN"),
         ):
             with self.subTest(response=type(response).__name__):
                 self.calls.clear()
                 self.replies.append(response)
-                with self.assertRaises(AsterOrderOutcomeUnknownError) as raised:
-                    await self.orders.place_order(order=ORDER)
+                with self.assertRaises(ValueError):
+                    await self.orders.place_order(body=ORDER)
                 self.assertEqual(self.calls, ["POST /fapi/v3/order"])
-                self.assertEqual(raised.exception.symbol, SYMBOL)
-                self.assertEqual(raised.exception.client_order_id, ORDER.client_order_id)
-                self.assertEqual(raised.exception.sent_at_milliseconds, SENT)
 
     async def test_signing_time_is_available_before_network_io(self) -> None:
         captured: list[int] = []
@@ -302,10 +332,10 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         def persist(sent_at_milliseconds: int) -> None:
             self.assertFalse(self.calls)
             captured.append(sent_at_milliseconds)
+            self.replies.append(order_reply(time=sent_at_milliseconds))
 
-        self.replies.append(order_reply(time=None))
-        placed = await self.orders.place_order(order=ORDER, on_signed=persist)
-        self.assertEqual(captured, [SENT])
+        placed = await self.orders.place_order(body=ORDER, on_signed=persist)
+        self.assertEqual(captured, [int(self.queries[0]["nonce"][0]) // 1_000])
         self.assertEqual(self.calls, ["POST /fapi/v3/order"])
         self.assertTrue(placed.is_settled)
 
@@ -314,7 +344,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             raise OSError(sent_at_milliseconds)
 
         with self.assertRaises(OSError):
-            await self.orders.place_order(order=ORDER, on_signed=fail)
+            await self.orders.place_order(body=ORDER, on_signed=fail)
         self.assertFalse(self.calls)
 
     async def test_lookup_requires_evidence_matching_the_original_order(self) -> None:
@@ -332,26 +362,26 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             {"side": None},
         ):
             self.replies.append(order_reply(**changes))
-            result = await self.orders.find_order_by_client_id(symbol=SYMBOL, client_order_id=ORDER.client_order_id)
-            if result is None:
-                self.fail("Missing offline order")
+            result = await self.orders.fetch_order_by_client_id(
+                query=ClientOrderQuery(symbol=SYMBOL, client_order_id=ORDER.client_order_id)
+            )
             with self.assertRaises(ValueError):
                 result.require_lookup(order=ORDER, sent_at_milliseconds=SENT)
         self.replies.append(order_reply(status="EXPIRED", executedQty="0.5"))
-        partial = await self.orders.fetch_order(symbol=SYMBOL, order_id=7)
+        partial = await self.orders.fetch_order(query=OrderQuery(symbol=SYMBOL, order_id=7))
         partial.require_lookup(order=ORDER, sent_at_milliseconds=SENT)
         self.assertTrue(partial.is_settled)
         self.assertFalse(partial.is_filled)
 
-    async def test_absence_only_follows_an_authoritative_lookup(self) -> None:
-        self.replies.extend([missing_order(), httpx.Response(403, json={"code": -2013}), httpx.Response(503)])
-        self.assertIsNone(
-            await self.orders.find_order_by_client_id(symbol=SYMBOL, client_order_id=ORDER.client_order_id)
-        )
-        for failure in (AsterApiError, AsterUnavailableError):
-            with self.assertRaises(failure):
-                await self.orders.find_order_by_client_id(symbol=SYMBOL, client_order_id=ORDER.client_order_id)
-        self.assertEqual(self.calls, ["GET /fapi/v3/order"] * 3)
+    async def test_order_lookup_surfaces_all_http_failures(self) -> None:
+        query = ClientOrderQuery(symbol=SYMBOL, client_order_id=ORDER.client_order_id)
+        for response in (missing_order(), httpx.Response(403, json={"code": -2013}), httpx.Response(503)):
+            self.replies.append(response)
+            with self.assertRaises(httpx.HTTPStatusError) as failure:
+                await self.orders.fetch_order_by_client_id(query=query)
+            self.assertIs(failure.exception.response, response)
+            self.assertEqual(self.queries[-1]["origClientOrderId"], [ORDER.client_order_id])
+        self.assertEqual(len(self.calls), 3)
 
     async def test_final_order_does_not_count_as_open(self) -> None:
         for status in ("FILLED", "CANCELED", "EXPIRED", "REJECTED", "NEW"):
@@ -385,28 +415,41 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         for reply in (order_reply(orderId=8), order_reply(symbol="OTHERUSDT")):
             self.replies.append(reply)
             with self.assertRaises(ValueError):
-                await self.orders.fetch_order(symbol=SYMBOL, order_id=7)
+                await self.orders.fetch_order(query=OrderQuery(symbol=SYMBOL, order_id=7))
         for reply in (httpx.Response(200, json={}), order_reply(), order_reply(status="CANCELED", orderId=9)):
             self.replies.append(reply)
             with self.assertRaises(ValueError):
-                await self.orders.cancel_order(symbol=SYMBOL, order_id=7)
+                await self.orders.cancel_order(body=CancelOrderBody(symbol=SYMBOL, order_id=7))
         self.replies.append(order_reply(status="CANCELED"))
-        self.assertEqual((await self.orders.cancel_order(symbol=SYMBOL, order_id=7)).order_id, 7)
+        self.assertEqual((await self.orders.cancel_order(body=CancelOrderBody(symbol=SYMBOL, order_id=7))).order_id, 7)
 
     async def test_no_post_retry_and_no_signed_query_in_diagnostics(self) -> None:
         self.replies.extend([httpx.Response(400, json={"code": -5022, "msg": "offline-marker"}), order_reply()])
         with self.assertLogs("httpx", level="INFO") as logs:
-            with self.assertRaises(AsterApiError) as rejected:
-                await self.orders.place_order(order=ORDER)
+            with self.assertRaises(httpx.HTTPStatusError) as rejected:
+                await self.orders.place_order(body=ORDER)
             self.assertEqual(self.calls, ["POST /fapi/v3/order"])
-            await self.orders.fetch_order(symbol=SYMBOL, order_id=7)
-        self.assertEqual(rejected.exception.error_code, -5022)
+            await self.orders.fetch_order(query=OrderQuery(symbol=SYMBOL, order_id=7))
+        self.assertEqual(rejected.exception.response.json()["code"], -5022)
         self.assertEqual(self.queries[0]["nonceWindow"], ["10000"])
         self.assertEqual(self.queries[0]["type"], ["LIMIT"])
-        self.assertEqual(self.queries[1]["signature"], ["offline-marker"])
+        self.assertTrue(self.queries[1]["signature"][0].startswith("0x"))
         for marker in ("offline-marker", "signature=", "nonce=", "user="):
             self.assertNotIn(marker, repr(rejected.exception) + str(logs.output))
-        self.assertNotIn("offline-marker", repr(OfflineSigner().sign_request({}, user_address=ADDRESS)))
+
+    async def test_signed_read_errors_keep_credentials_out_of_the_request_url(self) -> None:
+        self.replies.append(httpx.Response(400, json={"code": -2013}))
+        with self.assertLogs("httpx", level="INFO") as logs, self.assertRaises(httpx.HTTPStatusError) as failure:
+            await self.orders.fetch_order_by_client_id(
+                query=ClientOrderQuery(symbol=SYMBOL, client_order_id="test/a:b")
+            )
+        error = failure.exception
+        diagnostics = repr(error) + str(error) + str(error.request.url) + str(logs.output)
+        wire = self.queries[0]
+        self.assertEqual(wire["origClientOrderId"], ["test/a:b"])
+        for name in ("user", "signer", "nonce", "signature"):
+            self.assertNotIn(wire[name][0], diagnostics)
+        self.assertNotIn(self.credentials.private_key.get_secret_value(), diagnostics)
 
     async def test_invalid_signed_lists_keep_response_values_out_of_diagnostics(self) -> None:
         for fetch in (self.account.fetch_balances, self.orders.fetch_open_orders):
@@ -429,14 +472,17 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
                 httpx.Response(200, json={"leverage": 2, "symbol": SYMBOL}),
             ]
         )
-        for _ in range(3):
-            await self.account.set_margin_type(symbol=SYMBOL, margin_type=MarginType.ISOLATED)
+        with self.assertRaises(httpx.HTTPStatusError) as unchanged:
+            await self.account.set_margin_type(body=MarginTypeBody(symbol=SYMBOL, margin_type=MarginType.ISOLATED))
+        self.assertEqual(unchanged.exception.response.status_code, 400)
+        for _ in range(2):
+            await self.account.set_margin_type(body=MarginTypeBody(symbol=SYMBOL, margin_type=MarginType.ISOLATED))
         with self.assertRaises(ValueError):
-            await self.account.set_margin_type(symbol=SYMBOL, margin_type=MarginType.ISOLATED)
+            await self.account.set_margin_type(body=MarginTypeBody(symbol=SYMBOL, margin_type=MarginType.ISOLATED))
         for _ in range(2):
             with self.assertRaises(ValueError):
-                await self.account.set_leverage(symbol=SYMBOL, leverage=2)
-        change = await self.account.set_leverage(symbol=SYMBOL, leverage=2)
+                await self.account.set_leverage(body=LeverageBody(symbol=SYMBOL, leverage=2))
+        change = await self.account.set_leverage(body=LeverageBody(symbol=SYMBOL, leverage=2))
         self.assertEqual(change.leverage, 2)
         self.assertEqual(self.calls, ["POST /fapi/v3/marginType"] * 4 + ["POST /fapi/v3/leverage"] * 3)
 
@@ -449,17 +495,18 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.account.fetch_positions(symbol=SYMBOL))[0].direction, 0)
 
     async def test_transient_public_reads_retry_with_a_bound(self) -> None:
-        self.replies.extend([httpx.ConnectError("unavailable"), httpx.Response(502), httpx.Response(503)])
-        with self.assertRaises(AsterUnavailableError):
+        self.next_failure = httpx.ConnectError("unavailable")
+        self.replies.extend([httpx.Response(502), httpx.Response(503)])
+        with self.assertRaises(httpx.HTTPStatusError):
             await self.market.fetch_price(symbol=SYMBOL)
         self.assertEqual(self.calls, ["GET /fapi/v3/ticker/price"] * 3)
 
     async def test_bad_public_data_and_permanent_refusals_do_not_retry(self) -> None:
         for error, reply in (
-            (AsterApiError, httpx.Response(200, json={"code": -1022})),
-            (AsterApiError, httpx.Response(400, json={"code": "-1121"})),
-            (AsterApiError, httpx.Response(400, json={"code": -4227})),
-            (ValueError, httpx.Response(302)),
+            (ValueError, httpx.Response(200, json={"code": -1022})),
+            (httpx.HTTPStatusError, httpx.Response(400, json={"code": "-1121"})),
+            (httpx.HTTPStatusError, httpx.Response(400, json={"code": -4227})),
+            (httpx.HTTPStatusError, httpx.Response(302)),
             (ValueError, httpx.Response(200, json={"symbol": "ELSE", "time": SENT, "price": "1"})),
             (ValueError, httpx.Response(200, json={"symbol": SYMBOL, "time": SENT, "price": "NaN"})),
             (
@@ -489,11 +536,11 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             self.replies.append(httpx.Response(200, json=[malformed]))
             with self.assertRaises(ValueError):
                 await self.market.fetch_klines(
-                    symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1
+                    query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1)
                 )
         self.replies.append(httpx.Response(200, json=[row]))
         bars = await self.market.fetch_klines(
-            symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1
+            query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1)
         )
         self.assertEqual(bars[0].close, Decimal(1))
 
@@ -525,26 +572,8 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(ValueError):
             await self.account.fetch_commission_rate(symbol=SYMBOL)
-        with self.assertRaises(AsterApiError):
+        with self.assertRaises(httpx.HTTPStatusError):
             await self.account.fetch_commission_rate(symbol=SYMBOL)
-
-    async def test_overlapping_limits_report_the_effective_cooldown(self) -> None:
-        self.replies.extend(
-            [httpx.Response(418, headers={"Retry-After": "120"}), httpx.Response(429, headers={"Retry-After": "5"})]
-        )
-
-        async def hit_limit() -> AsterRateLimitedError:
-            with self.assertRaises(AsterRateLimitedError) as failed:
-                await self.market.fetch_price(symbol=SYMBOL)
-            return failed.exception
-
-        async with asyncio.TaskGroup() as group:
-            first = group.create_task(hit_limit())
-            second = group.create_task(hit_limit())
-        for error in (first.result(), second.result(), await hit_limit()):
-            self.assertEqual(error.kind, RateLimitKind.IP_BAN)
-            self.assertGreater(error.retry_after_seconds, 115)
-        self.assertEqual(len(self.calls), 2)
 
     def test_rounding_cannot_raise_a_budget_to_the_minimum(self) -> None:
         rules = LimitOrderSizing(
@@ -564,22 +593,6 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 rules.get_minimum_limit_quantity(price=value)
 
-    async def test_sessions_only_share_a_limit_on_request(self) -> None:
-        limits = RateLimits()
-        self.replies.extend(
-            [
-                httpx.Response(429, headers={"Retry-After": "60"}),
-                httpx.Response(200, json={"symbol": SYMBOL, "price": "42", "time": SENT}),
-            ]
-        )
-        for _ in range(2):
-            async with open_aster(limits=limits, http_transport=httpx.MockTransport(self.respond)) as api:
-                with self.assertRaises(AsterRateLimitedError):
-                    await api.market.fetch_price(symbol=SYMBOL)
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual((await self.market.fetch_price(symbol=SYMBOL)).price, Decimal(42))
-        self.assertEqual(len(self.calls), 2)
-
     async def test_trailing_orders_preserve_wire_names_and_small_decimal_values(self) -> None:
         self.replies.append(
             order_reply(
@@ -587,6 +600,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
                 executedQty="0",
                 avgPrice="0",
                 side="SELL",
+                time=None,
                 origQty="0.00000001",
                 type="TRAILING_STOP_MARKET",
                 price="0",
@@ -596,7 +610,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             )
         )
         await self.orders.place_order(
-            order=TrailingStopOrderRequest(
+            body=TrailingStopOrderRequest(
                 symbol=SYMBOL,
                 client_order_id=ORDER.client_order_id,
                 side=OrderSide.SELL,
@@ -618,15 +632,17 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
     async def test_bad_history_range_or_invalid_limit_never_reaches_http(self) -> None:
         with self.assertRaises(ValueError):
             await self.market.fetch_aggregate_trades(
-                symbol=SYMBOL, start_time_milliseconds=5, end_time_milliseconds=1, limit=1
+                query=AggregateTradesQuery(symbol=SYMBOL, start_time_milliseconds=5, end_time_milliseconds=1, limit=1)
             )
         with self.assertRaises(ValueError):
-            await self.market.fetch_funding_rates(symbol=SYMBOL, start_time_milliseconds=-1, limit=20)
+            await self.market.fetch_funding_rates(
+                query=FundingRatesQuery(symbol=SYMBOL, start_time_milliseconds=-1, limit=20)
+            )
         with self.assertRaises(ValueError):
-            await self.market.fetch_order_book_depth(symbol=SYMBOL, limit=0)
+            await self.market.fetch_order_book_depth(query=DepthQuery(symbol=SYMBOL, limit=0))
         with self.assertRaises(ValueError):
             await self.market.fetch_klines(
-                symbol=SYMBOL, interval=KlineInterval.HOUR, end_time_milliseconds=-1, limit=20
+                query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.HOUR, end_time_milliseconds=-1, limit=20)
             )
         self.assertFalse(self.calls)
 
@@ -637,7 +653,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 self.services.streams.stream_minute_klines(symbols=[symbol])
         for base_url in ("relative", "https://exchange.invalid:bad", "https://exchange.invalid/path?query"):
-            with self.assertRaises(ValueError):
+            with self.assertRaises((ValueError, httpx.InvalidURL)):
                 async with open_aster(base_url=base_url):
                     self.fail("An invalid URL opened a client")
         for stream_url in ("ws://", "wss://exchange.invalid:bad/stream?streams=", "https://exchange.invalid"):
@@ -646,8 +662,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
                     self.fail("An invalid stream URL opened a client")
         with self.assertRaises(ValueError):
             async with open_aster(
-                signer=OfflineSigner(),
-                user_address=ADDRESS,
+                credentials=self.credentials,
                 base_url="http://exchange.invalid",
             ):
                 self.fail("A signed session accepted plain HTTP")
@@ -655,6 +670,16 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 async with open_aster(timeout_seconds=timeout):
                     self.fail("An invalid timeout opened a client")
+        self.assertFalse(self.calls)
+
+    async def test_invalid_combination_of_trade_ranges_never_reaches_http(self) -> None:
+        for start, end in ((None, None), (1, None), (None, 2)):
+            with self.assertRaises(ValueError):
+                AggregateTradesQuery(symbol=SYMBOL, limit=1, start_time_milliseconds=start, end_time_milliseconds=end)
+        with self.assertRaises(ValueError):
+            AggregateTradesQuery(
+                symbol=SYMBOL, aggregate_id=0, limit=1, start_time_milliseconds=0, end_time_milliseconds=1
+            )
         self.assertFalse(self.calls)
 
 

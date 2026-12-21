@@ -1,16 +1,51 @@
 from decimal import Decimal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictInt, field_validator
 
 from aster_futures_api.account.enums import MarginType
 from aster_futures_api.enums import OrderSide, PositionSide
-from aster_futures_api.models import AsterResponse, PositiveAmount, Symbol, TimestampMilliseconds
+from aster_futures_api.models import (
+    AsterBody,
+    AsterResponse,
+    PositiveAmount,
+    Symbol,
+    SymbolQuery,
+    TimestampMilliseconds,
+)
+
+type WalletAddress = Annotated[str, Field(pattern=r"^0x[0-9a-fA-F]{40}$")]
 
 
-class SignedRequest(BaseModel):
+class AsterCredentials(BaseModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
-    query: SecretStr = Field(repr=False, exclude=True)
-    nonce_microseconds: StrictInt = Field(gt=0)
+    user_address: WalletAddress
+    agent_address: WalletAddress | None = None
+    private_key: SecretStr = Field(repr=False, exclude=True)
+
+
+class TradesQuery(SymbolQuery):
+    limit: StrictInt = Field(gt=0)
+    start_time_milliseconds: StrictInt | None = Field(default=None, ge=0, serialization_alias="startTime")
+
+    def require_symbols(self, trades: list[UserTrade]) -> None:
+        if any(trade.symbol != self.symbol for trade in trades):
+            raise ValueError("Aster returned trades for another symbol")
+
+
+class MarginTypeBody(AsterBody):
+    symbol: Symbol
+    margin_type: MarginType
+
+
+class LeverageBody(AsterBody):
+    symbol: Symbol
+    leverage: StrictInt = Field(gt=0)
+
+
+class MarginTypeChange(AsterResponse):
+    code: Literal[200, "200"]
+    message: str | None = Field(default=None, validation_alias="msg")
 
 
 class AssetBalance(AsterResponse):
@@ -31,6 +66,11 @@ class Position(AsterResponse):
     leverage: Decimal
     margin_type: MarginType
     unrealized_profit: Decimal = Field(alias="unRealizedProfit")
+
+    @staticmethod
+    def require_positions(positions: list[Position], *, query: SymbolQuery | None) -> None:
+        if not positions or (query is not None and any(row.symbol != query.symbol for row in positions)):
+            raise ValueError("Expected position information for the requested account and symbol")
 
     @field_validator("margin_type", mode="before")
     @classmethod
@@ -64,6 +104,10 @@ class CommissionRate(AsterResponse):
     maker_commission_rate: Decimal
     taker_commission_rate: Decimal
 
+    def require_symbol(self, *, symbol: str) -> None:
+        if self.symbol != symbol:
+            raise ValueError("Commission rate belongs to another symbol")
+
 
 class LeverageBracket(AsterResponse):
     bracket: int
@@ -85,3 +129,7 @@ class SymbolLeverageBrackets(AsterResponse):
 class LeverageChange(AsterResponse):
     symbol: Symbol
     leverage: StrictInt = Field(gt=0)
+
+    def require_leverage(self, *, body: LeverageBody) -> None:
+        if self.symbol != body.symbol or self.leverage != body.leverage:
+            raise ValueError("Aster did not confirm the requested symbol and leverage")

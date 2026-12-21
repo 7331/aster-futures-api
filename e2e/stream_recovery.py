@@ -1,7 +1,7 @@
 import asyncio
 from collections import Counter
 from contextlib import aclosing
-import time
+from datetime import UTC, datetime
 
 from aster_futures_api.lifespan import open_aster
 from aster_futures_api.streams.enums import StreamEventKind
@@ -32,7 +32,7 @@ async def exercise_recovery() -> None:
         connections += 1
         if connection.request is None or connection.request.path != "/stream?streams=!markPrice@arr@1s":
             raise RuntimeError("The client subscribed to the wrong channel")
-        await connection.send(mark_message(time.time_ns() // 1_000_000))
+        await connection.send(mark_message(round(datetime.now(UTC).timestamp() * 1_000)))
         match connections:
             case 1:
                 await connection.close()

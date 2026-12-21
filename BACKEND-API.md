@@ -6,30 +6,28 @@ The package has one root [service](backend/aster_futures_api/service.py). `Aster
 
 | Change | File |
 | --- | --- |
-| A method, its path, arguments and response validation | The domain's `service.py` |
-| Pydantic response fields and request bodies | The domain's `models.py` |
-| Values shared between domains | Root `models.py` and `enums.py` |
-| REST and WebSocket URLs and HTTP timeout | Root `service.py` |
-| HTTP status checks, V3 response codes and rate limits | [responses.py](backend/aster_futures_api/responses.py) |
-| Signer, nonce generation and signed HTTPX requests | [account/authentication.py](backend/aster_futures_api/account/authentication.py) |
+| HTTP paths, methods, status checks and success logs | Each domain's `service.py` |
+| Typed queries, request bodies, replies and validation | Each domain's `models.py` |
+| Shared types, aliases and exchange response codes | Root `models.py` and `enums.py` |
+| Default base URLs and domain composition | [service.py](backend/aster_futures_api/service.py) |
+| Requests, timeouts, retries and shutdown | [lifespan.py](backend/aster_futures_api/lifespan.py) |
+| V3 signing and nonce generation | [account/authentication.py](backend/aster_futures_api/account/authentication.py) |
 | Stream deadlines, reconnects and consumer shutdown | [streams/service.py](backend/aster_futures_api/streams/service.py) |
 
-The REST groups are [market](backend/aster_futures_api/market/service.py), [account](backend/aster_futures_api/account/service.py) and [orders](backend/aster_futures_api/orders/service.py). The fourth group owns WebSocket subscriptions. Only the root service imports and composes the domain services. Domain models can be imported directly by callers. Keep `__init__.py` files empty.
+The REST groups are [market](backend/aster_futures_api/market/service.py), [account](backend/aster_futures_api/account/service.py) and [orders](backend/aster_futures_api/orders/service.py). The fourth group owns WebSocket subscriptions. Import domain models directly and keep the `__init__.py` files empty.
 
 ## Adding an endpoint
 
-1. Reuse an existing model if it describes the same data. The shared bases map snake case to camel case. Declare explicit aliases for exchange abbreviations, timestamps with units and irregular names. Represent prices and quantities with `Decimal`.
-2. Add a keyword-only method in the owning service. Use `fetch_` for reads, `find_` for a lookup with a documented absent result, `stream_` for feeds and the operation name for writes. Return one response or one page. Leave pagination and multi-request decisions to the caller.
-3. Apply the shared response checks. Aster can return an error code with HTTP 200. Decode JSON once and validate the resulting object with Pydantic. Check identifiers against the request. Log successful operations through the module's structlog logger. Exclude signed fields and raw bodies.
-4. Exercise valid and malformed replies with `httpx.MockTransport`. For writes, assert the HTTP method sequence. Use a loopback server for stream behavior. Keep the [public check](e2e/public_market.py) read-only.
+1. Describe the request and reply in the domain's `models.py`. Derive queries from `AsterQuery`, form data from `AsterBody` and response objects from `AsterResponse`. The bases map snake case to camel case. Declare explicit aliases for exchange abbreviations and timestamps with units. Use `Decimal` for prices and quantities.
+2. Add a keyword-only method in the owning service. Use `fetch_` for reads, `stream_` for feeds and the operation name for writes. Make one HTTPX call with `params=query.to_params()` or `data=body.to_data()` where needed. Pass `auth=self.authentication` on account and order calls.
+3. Call `response.raise_for_status()`, parse `response.content` with `model_validate_json` or `TypeAdapter.validate_json`, check identifiers and log success once through structlog. Keep HTTPX exceptions intact. Exclude credentials, signatures and raw payloads from logs.
+4. Test valid and malformed replies with `httpx.MockTransport`. For writes, assert the HTTP method sequence. Use a loopback server for stream behavior. Keep the [public check](e2e/public_market.py) read-only.
 
 ## Request safety
 
-Public GETs retry transient failures at most twice. Signed reads and writes never retry. A signed GET adds its query inside the transport and restores the clean URL before HTTPX logs the request. Writes carry form data. Signed requests require HTTPS and disable redirects.
+`open_aster` creates a single HTTPX client and a signing function for one event loop. The retry transport retries a transient public read at most twice. The signed GET sets a per-request retry budget of zero. It sends its signed query through the [HTTPX request target](https://www.python-httpx.org/advanced/extensions/#target), so the URL used in diagnostics contains only the original query. Writes use form data. Signed calls require HTTPS on the configured host. Redirects stay disabled.
 
-On an ambiguous order submission the caller receives the original identity, nonce timestamp and cause. Both an immediate reply and a later lookup must match the submitted terms. A lookup also needs the order creation time. A final partial fill can be settled without being fully filled. Only the caller knows which pending state to retain and when to reconcile.
-
-A rate limit can affect the host, the IP or new orders. Use one `RateLimits` instance per session, or share it explicitly if several sessions consume the same quota.
+The application owns order persistence, reconciliation, settlement polling, rate limits and caching. An order submission can supply a synchronous `on_signed` callback to record the nonce timestamp before sending. If the reply is ambiguous, keep the original ID, request and timestamp. Use the model's `require_lookup` to compare the creation time and order terms during reconciliation. See [the examples](README.md#failures-and-retries).
 
 ## Checks
 
@@ -37,4 +35,4 @@ The [repository hooks](.pre-commit-config.yaml) and [CI](.github/workflows/ci.ym
 
 Ruff checks imports, formatting, signatures and banned APIs. The project omits docstring and copyright requirements, lets the formatter manage trailing commas and allows runtime imports for Pydantic annotations. Error messages belong at the raise site. The rule fixture verifies the configured bans and strict ty rules. Import Linter checks module boundaries. Deptry verifies dependencies. The pre-commit hook checks staged changes for secrets.
 
-The [offline HTTP tests](e2e/offline_exchange.py) cover signing, quotas, parsing and order identity. The [stream tests](e2e/stream_contracts.py) and [recovery exercise](e2e/stream_recovery.py) cover malformed updates, cancellation, connection loss, idle streams and reconnects.
+The [offline HTTP tests](e2e/offline_exchange.py) cover signing, native errors, retries, parsing and order identity. The [stream tests](e2e/stream_contracts.py) and [recovery exercise](e2e/stream_recovery.py) cover malformed updates, cancellation, connection loss, idle streams and reconnects.

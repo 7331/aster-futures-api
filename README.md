@@ -18,7 +18,7 @@ async def bitcoin_price() -> Decimal:
         return quote.price
 ```
 
-Open one session for the application's lifetime when calling several endpoints. The context manager closes its HTTPX connection pool and WebSocket connections on exit. Applications that already own an HTTPX client can create `AsterAPI(httpx_client=client)` from `aster_futures_api.service`. Set the client's base URL to `ASTER_FUTURES_URL`. The caller owns that client and closes `await aster.streams.close()` on shutdown.
+Open one session for the application's lifetime when calling several endpoints. The context manager closes its HTTPX connection pool and WebSocket connections on exit. Applications that already own an HTTPX client can create `AsterAPI(httpx_client=client)` from `aster_futures_api.service`. Set the client's base URL to `ASTER_FUTURES_URL`. On shutdown, call `await aster.streams.aclose()` and close your own client.
 
 ## Find an endpoint
 
@@ -27,18 +27,23 @@ Open one session for the application's lifetime when calling several endpoints. 
 | [market](backend/aster_futures_api/market/service.py) | Prices, marks, book tickers, depth, time, listings, aggregate trades, funding and candles |
 | [streams](backend/aster_futures_api/streams/service.py) | One or all marks, best bids and asks, minute candles and liquidations |
 | [account](backend/aster_futures_api/account/service.py) | Balances, positions, trades, commission rates, leverage brackets, margin type and leverage |
-| [orders](backend/aster_futures_api/orders/service.py) | Place, fetch, find by client ID, list open orders and cancel |
+| [orders](backend/aster_futures_api/orders/service.py) | Place, fetch by exchange or client ID, list open orders and cancel |
 
-Use keyword arguments. Each REST method requests one endpoint or one page. Your application chooses how long to keep a result, when to request another page and how to combine calls. Configure structlog in your application.
+A simple lookup takes a keyword such as `symbol=`. Pass a model as `query=` for a multi-field read or `body=` for a write. Each call returns one response or one page. The application controls pagination, caching and structlog configuration.
 
 ```python
-from aster_futures_api.market.models import SymbolRules
+from aster_futures_api.market.models import DepthQuery, OrderBookDepth, SymbolRules
 from aster_futures_api.service import AsterAPI
 
 
 async def bitcoin_rules(aster: AsterAPI) -> SymbolRules:
     listings = await aster.market.fetch_exchange_information()
     return listings.get_symbol(symbol="BTCUSDT").rules
+
+
+async def bitcoin_depth(aster: AsterAPI) -> OrderBookDepth:
+    query = DepthQuery(symbol="BTCUSDT", limit=20)
+    return await aster.market.fetch_order_book_depth(query=query)
 ```
 
 Prices and quantities use `Decimal`. For a limit order, `rules.floor_quantity_for_notional(budget, price=limit_price)` rounds down to the lot step. It can return zero. Compare that result with `rules.get_minimum_limit_quantity(price=limit_price)` and `rules.maximum_quantity` before submitting.
@@ -73,48 +78,56 @@ Pass a synchronous `on_stream_event` callback to `open_aster` to receive [events
 
 ## Use a signed account
 
-Supply a [request signer](backend/aster_futures_api/account/authentication.py) and the account's user address together. The built-in `AsterRequestSigner(private_key=...)` accepts a Pydantic `SecretStr` and needs the optional `signing` extra. Applications own credential storage.
+Install the `signing` extra with `uv add --editable '../aster-futures-api/backend[signing]'`. Load the user address and signing key in your application. If you also supply `agent_address`, the session checks it against the key before sending a request. Only the account and order services receive the signing function.
 
 ```python
-from aster_futures_api.account.authentication import RequestSigner
-from aster_futures_api.account.models import Position
+from aster_futures_api.account.models import AsterCredentials, Position
 from aster_futures_api.lifespan import open_aster
+from pydantic import SecretStr
 
 
-async def positions(*, signer: RequestSigner, user_address: str) -> list[Position]:
-    async with open_aster(signer=signer, user_address=user_address) as aster:
+async def positions(*, user_address: str, private_key: SecretStr) -> list[Position]:
+    credentials = AsterCredentials(user_address=user_address, private_key=private_key)
+    async with open_aster(credentials=credentials) as aster:
         return await aster.account.fetch_positions()
 ```
 
-**Handle an uncertain submission before placing another order.** Use a unique client order ID and save the complete [order request](backend/aster_futures_api/orders/models.py). Pass a synchronous `on_signed` callback to `aster.orders.place_order(order=request, on_signed=...)` to persist the signing time in milliseconds before transmission. A callback failure prevents the send.
-
-Aster [documents that an HTTP 503 can follow successful execution](https://github.com/asterdex/api-docs/blob/master/V3%28Recommended%29/EN/aster-finance-futures-api-v3.md#general-api-information). On `AsterOrderOutcomeUnknownError`, keep the original ID, request and timestamp. Use `aster.orders.find_order_by_client_id(symbol=..., client_order_id=...)` and check a returned order with `order.require_lookup(order=request, sent_at_milliseconds=...)`. A missing order can appear later. A failed lookup leaves the outcome unknown. The library sends once and leaves reconciliation and settlement polling to the application.
-
-A final cancellation or expiry can include a partial fill. Check `is_settled`, `executed_quantity` and `average_price` before counting it. Submissions use a signed ten-second nonce window.
-
 ## Failures and retries
 
-Transient public reads have up to three attempts. Signed operations have one attempt. Aster can report an exchange error in an HTTP 200 response.
+Every REST method calls `response.raise_for_status()`. A failed HTTP status raises `httpx.HTTPStatusError` with the original response, including headers such as `Retry-After`. Transport failures propagate as `httpx.RequestError`. Invalid data, including an error code in an HTTP 200 response, raises `ValueError` or its subclass `pydantic.ValidationError`.
 
-- `ValueError` covers invalid arguments and invalid response data, including Pydantic validation failures.
-- `AsterApiError` carries the HTTP status and exchange code when available. `AsterUnavailableError` signals an unavailable or uncertain response.
-- `AsterRateLimitedError` carries a scope and a retry delay. A host block affects the whole session. An order limit allows reads and cancellations.
-- `AsterOrderOutcomeUnknownError` carries the submission identity and underlying failure. Handle it before a general `AsterApiError`.
+`open_aster` gives a public GET up to three attempts for transient transport errors and 5xx responses. Signed operations have one attempt. Applications decide when to resume after a rate limit. Keep raw request bodies, request extensions, response data and validation inputs out of logs.
 
-HTTP failures are defined in [responses.py](backend/aster_futures_api/responses.py). Submission failures are defined in [orders/service.py](backend/aster_futures_api/orders/service.py).
+**Reconcile an uncertain submission before placing another order.** Aster [documents that an HTTP 503 can follow successful execution](https://github.com/asterdex/api-docs/blob/master/V3%28Recommended%29/EN/aster-finance-futures-api-v3.md#general-api-information). Give each submission a unique client order ID and save the complete [order request](backend/aster_futures_api/orders/models.py). Pass a synchronous callback to `aster.orders.place_order(body=request, on_signed=save_time)` to persist the signing time in milliseconds before transmission. If the callback raises, the request stays local.
+
+After a timeout, an uncertain response or an invalid acknowledgement, keep the request and its timestamp. Look up the original client order ID and verify the returned terms.
+
+```python
+from aster_futures_api.orders.models import ClientOrderQuery, NewOrder, PlacedOrder
+from aster_futures_api.service import AsterAPI
+
+
+async def verify_order(aster: AsterAPI, *, request: NewOrder, sent_at_milliseconds: int) -> PlacedOrder:
+    query = ClientOrderQuery(symbol=request.symbol, client_order_id=request.client_order_id)
+    order = await aster.orders.fetch_order_by_client_id(query=query)
+    order.require_lookup(order=request, sent_at_milliseconds=sent_at_milliseconds)
+    return order
+```
+
+A missing order can appear later. A failed lookup leaves the outcome unknown. The application owns reconciliation and settlement polling. A cancellation or expiry can include a partial fill. Check `is_settled`, `executed_quantity` and `average_price` before counting it.
 
 ## Upgrading from 0.3
 
-Import `open_aster` from `aster_futures_api.lifespan`, `AsterAPI` from `aster_futures_api.service` and models from the domain that owns them. The package root has no exports. Command entry points have been removed.
+Import `open_aster` from `aster_futures_api.lifespan`, `AsterAPI` from `aster_futures_api.service` and models from the domain that owns them. Package markers are empty. Version 0.4 removes the CLI and the SDK exception hierarchy.
 
 | Previous call | Current call |
 | --- | --- |
-| `open_aster_account(...)` | `open_aster(signer=..., user_address=...)` |
+| `open_aster_account(...)` | `open_aster(credentials=credentials)` |
 | `market.get_price(symbol)` | `aster.market.fetch_price(symbol=symbol)` |
 | `market.get_symbol_rules(symbol)` | `(await aster.market.fetch_exchange_information()).get_symbol(symbol=symbol).rules` |
 | `market.stream_mark_price(symbol)` | `aster.streams.stream_mark_price(symbol=symbol)` |
 | `account.list_positions()` | `aster.account.fetch_positions()` |
-| `orders.get_order(symbol, order_id=...)` | `aster.orders.fetch_order(symbol=symbol, order_id=...)` |
+| `orders.get_order(symbol, order_id=...)` | `aster.orders.fetch_order(query=OrderQuery(symbol=symbol, order_id=order_id))` |
 | `orders.resolve_sent_order(...)` | Application lookup, original request comparison and settlement policy |
 
 ## Development

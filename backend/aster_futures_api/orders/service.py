@@ -1,132 +1,74 @@
 from collections.abc import Callable
 
+import httpx
 from pydantic import TypeAdapter
 import structlog
 
-from aster_futures_api.account.authentication import SignedClient
-from aster_futures_api.enums import ExchangeCode, OrderStatus
-from aster_futures_api.models import AsterResponse, normalize_symbol
+from aster_futures_api.account.authentication import AsterAuthentication
+from aster_futures_api.models import AsterResponse, SymbolQuery
 from aster_futures_api.orders.models import (
-    ORDER_NONCE_WINDOW_MILLISECONDS,
+    CancelOrderBody,
+    ClientOrderQuery,
     NewOrder,
     OpenOrder,
     OrderIdentity,
+    OrderQuery,
     PlacedOrder,
 )
-from aster_futures_api.responses import AsterApiError, AsterUnavailableError, RateLimits
 
-log = structlog.get_logger(__name__)
-OPEN_ORDERS = TypeAdapter(list[OpenOrder], config=AsterResponse.model_config)
-ORDER_PATH = "/fapi/v3/order"
-
-
-class AsterOrderOutcomeUnknownError(AsterApiError):
-    def __init__(
-        self, *, symbol: str, client_order_id: str, sent_at_milliseconds: int, cause: Exception | None = None
-    ) -> None:
-        super().__init__(
-            "Order outcome unknown. Check the original client order ID before sending another order.",
-            status_code=cause.status_code if isinstance(cause, AsterApiError) else None,
-            error_code=cause.error_code if isinstance(cause, AsterApiError) else None,
-        )
-        self.symbol = symbol
-        self.client_order_id = client_order_id
-        self.sent_at_milliseconds = sent_at_milliseconds
-        self.cause = cause
+logger = structlog.get_logger(__name__)
 
 
 class AsterOrdersAPI:
-    def __init__(self, *, httpx_client: SignedClient, limits: RateLimits) -> None:
+    def __init__(self, *, httpx_client: httpx.AsyncClient, authentication: AsterAuthentication) -> None:
         self.httpx_client = httpx_client
-        self.limits = limits
+        self.authentication = authentication
 
     async def fetch_open_orders(self, *, symbol: str | None = None) -> list[OpenOrder]:
-        requested = normalize_symbol(symbol) if symbol is not None else None
-        data = await self.httpx_client.send_signed(
-            "/fapi/v3/openOrders",
-            method="GET",
-            parameters={"symbol": requested} if requested else {},
-            limits=self.limits,
+        query = SymbolQuery(symbol=symbol) if symbol is not None else None
+        response = await self.httpx_client.get(
+            url="/fapi/v3/openOrders", params=query.to_params() if query else None, auth=self.authentication
         )
-        orders = OPEN_ORDERS.validate_python(data)
-        if requested is not None and any(order.symbol != requested for order in orders):
-            raise ValueError("Aster returned open orders for another symbol")
-        log.debug("aster_open_orders_fetched", symbol=requested, count=len(orders))
+        response.raise_for_status()
+        orders = TypeAdapter(list[OpenOrder], config=AsterResponse.model_config).validate_json(response.content)
+        OpenOrder.require_symbols(orders, query=query)
+        logger.info("aster_open_orders_fetched", query=query, count=len(orders))
         return orders
 
-    async def fetch_order(self, *, symbol: str, order_id: int) -> PlacedOrder:
-        if order_id <= 0:
-            raise ValueError("Expected a positive order ID")
-        symbol = normalize_symbol(symbol)
-        data = await self.httpx_client.send_signed(
-            ORDER_PATH,
-            method="GET",
-            parameters={"symbol": symbol, "orderId": str(order_id)},
-            limits=self.limits,
-        )
-        order = PlacedOrder.model_validate(data)
-        if order.symbol != symbol or order.order_id != order_id:
-            raise ValueError("Aster returned a different order")
-        log.debug("aster_order_fetched", symbol=symbol, order_id=order_id)
+    async def fetch_order(self, *, query: OrderQuery) -> PlacedOrder:
+        response = await self.httpx_client.get(url="/fapi/v3/order", params=query.to_params(), auth=self.authentication)
+        response.raise_for_status()
+        order = PlacedOrder.model_validate_json(response.content)
+        order.require_identity(symbol=query.symbol, order_id=query.order_id)
+        logger.info("aster_order_fetched", symbol=order.symbol, order_id=order.order_id)
         return order
 
-    async def find_order_by_client_id(self, *, symbol: str, client_order_id: str) -> PlacedOrder | None:
-        if not client_order_id.strip():
-            raise ValueError("Expected a client order ID")
-        symbol = normalize_symbol(symbol)
-        try:
-            data = await self.httpx_client.send_signed(
-                ORDER_PATH,
-                method="GET",
-                parameters={"symbol": symbol, "origClientOrderId": client_order_id},
-                limits=self.limits,
-            )
-        except AsterApiError as error:
-            if error.error_code == ExchangeCode.ORDER_NOT_FOUND and error.status_code in {200, 400}:
-                return None
-            raise
-        order = PlacedOrder.model_validate(data)
-        if order.symbol != symbol or order.client_order_id != client_order_id:
-            raise ValueError("Aster returned a different client order")
-        log.debug("aster_order_found", symbol=symbol, order_id=order.order_id)
+    async def fetch_order_by_client_id(self, *, query: ClientOrderQuery) -> PlacedOrder:
+        response = await self.httpx_client.get(url="/fapi/v3/order", params=query.to_params(), auth=self.authentication)
+        response.raise_for_status()
+        order = PlacedOrder.model_validate_json(response.content)
+        order.require_client_id(query=query)
+        logger.info("aster_order_fetched_by_client_id", symbol=order.symbol, order_id=order.order_id)
         return order
 
-    async def cancel_order(self, *, symbol: str, order_id: int) -> OrderIdentity:
-        if order_id <= 0:
-            raise ValueError("Expected a positive order ID")
-        symbol = normalize_symbol(symbol)
-        data = await self.httpx_client.send_signed(
-            ORDER_PATH,
-            method="DELETE",
-            parameters={"symbol": symbol, "orderId": str(order_id)},
-            limits=self.limits,
+    async def cancel_order(self, *, body: CancelOrderBody) -> OrderIdentity:
+        response = await self.httpx_client.request(
+            method="DELETE", url="/fapi/v3/order", data=body.to_data(), auth=self.authentication
         )
-        result = OrderIdentity.model_validate(data)
-        if result.symbol != symbol or result.order_id != order_id or result.status is not OrderStatus.CANCELED:
-            raise ValueError("Aster did not confirm cancellation of the requested order")
-        log.info("aster_order_canceled", symbol=symbol, order_id=order_id)
-        return result
+        response.raise_for_status()
+        order = OrderIdentity.model_validate_json(response.content)
+        order.require_cancellation(body=body)
+        logger.info("aster_order_canceled", symbol=order.symbol, order_id=order.order_id)
+        return order
 
-    async def place_order(self, *, order: NewOrder, on_signed: Callable[[int], None] | None = None) -> PlacedOrder:
-        self.limits.require_order_capacity()
-        parameters = order.to_parameters()
-        parameters["newOrderRespType"] = "RESULT"
-        parameters["nonceWindow"] = str(ORDER_NONCE_WINDOW_MILLISECONDS)
-        signed = self.httpx_client.sign(parameters)
-        sent_at_milliseconds = signed.nonce_microseconds // 1_000
-        if on_signed is not None:
-            on_signed(sent_at_milliseconds)
-        try:
-            data = await self.httpx_client.send_signed(ORDER_PATH, method="POST", parameters=signed, limits=self.limits)
-            result = PlacedOrder.model_validate(data)
-            result.require_submission(order=order, sent_at_milliseconds=sent_at_milliseconds)
-        except (AsterUnavailableError, ValueError, TimeoutError) as error:
-            log.warning("aster_order_unconfirmed", symbol=order.symbol, client_order_id=order.client_order_id)
-            raise AsterOrderOutcomeUnknownError(
-                symbol=order.symbol,
-                client_order_id=order.client_order_id,
-                sent_at_milliseconds=sent_at_milliseconds,
-                cause=error,
-            ) from error
-        log.info("aster_order_placed", symbol=order.symbol, order_id=result.order_id, status=result.status)
-        return result
+    async def place_order(self, *, body: NewOrder, on_signed: Callable[[int], None] | None = None) -> PlacedOrder:
+        response = await self.httpx_client.post(
+            url="/fapi/v3/order", data=body.to_data(), auth=self.authentication, extensions={"on_signed": on_signed}
+        )
+        response.raise_for_status()
+        order = PlacedOrder.model_validate_json(response.content)
+        order.require_submission(
+            order=body, sent_at_milliseconds=response.request.extensions.get("sent_at_milliseconds")
+        )
+        logger.info("aster_order_placed", symbol=order.symbol, order_id=order.order_id, status=order.status)
+        return order

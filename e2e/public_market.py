@@ -1,10 +1,16 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from decimal import Decimal
 
 from aster_futures_api.enums import KlineInterval
 from aster_futures_api.lifespan import open_aster
+from aster_futures_api.market.models import (
+    AggregateTradesQuery,
+    DepthQuery,
+    FundingRatesQuery,
+    KlinesQuery,
+    MarkPriceKlinesQuery,
+)
 import structlog
 import uvloop
 
@@ -25,22 +31,30 @@ async def read_market() -> None:
             price = group.create_task(market.fetch_price(symbol=" btcusdt "))
             mark = group.create_task(market.fetch_mark(symbol=symbol))
             book = group.create_task(market.fetch_book(symbol=symbol))
-            depth = group.create_task(market.fetch_order_book_depth(symbol=symbol, limit=5))
+            depth = group.create_task(market.fetch_order_book_depth(query=DepthQuery(symbol=symbol, limit=5)))
             directory = group.create_task(market.fetch_exchange_information())
             trades = group.create_task(
                 market.fetch_aggregate_trades(
-                    symbol=symbol, start_time_milliseconds=now - 60_000, end_time_milliseconds=now, limit=5
+                    query=AggregateTradesQuery(
+                        symbol=symbol, start_time_milliseconds=now - 60_000, end_time_milliseconds=now, limit=5
+                    )
                 )
             )
             rates = group.create_task(
-                market.fetch_funding_rates(symbol=symbol, start_time_milliseconds=now - 86_400_000, limit=3)
+                market.fetch_funding_rates(
+                    query=FundingRatesQuery(symbol=symbol, start_time_milliseconds=now - 86_400_000, limit=3)
+                )
             )
             bars = group.create_task(
-                market.fetch_klines(symbol=symbol, interval=KlineInterval.MINUTE, end_time_milliseconds=now, limit=5)
+                market.fetch_klines(
+                    query=KlinesQuery(symbol=symbol, interval=KlineInterval.MINUTE, end_time_milliseconds=now, limit=5)
+                )
             )
             marks = group.create_task(
                 market.fetch_mark_price_klines(
-                    symbol=symbol, interval=KlineInterval.HOUR, start_time_milliseconds=now - 7_200_000, limit=2
+                    query=MarkPriceKlinesQuery(
+                        symbol=symbol, interval=KlineInterval.HOUR, start_time_milliseconds=now - 7_200_000, limit=2
+                    )
                 )
             )
         listing = directory.result().get_symbol(symbol=symbol)
@@ -51,7 +65,9 @@ async def read_market() -> None:
         if not trades.result() or not rates.result() or not bars.result() or not marks.result():
             raise RuntimeError("Expected recent trades, funding and bars")
         next_id = trades.result()[-1].aggregate_id + 1
-        page = await market.fetch_aggregate_trades_from_id(symbol=symbol, aggregate_id=next_id, limit=2)
+        page = await market.fetch_aggregate_trades(
+            query=AggregateTradesQuery(symbol=symbol, aggregate_id=next_id, limit=2)
+        )
         if page and page[0].aggregate_id < next_id:
             raise RuntimeError("Unexpected trade pagination")
         if listing.rules.floor_price(price.result().price) != price.result().price:
@@ -63,8 +79,8 @@ async def read_market() -> None:
             candle = group.create_task(read_update(api.streams.stream_minute_klines(symbols=(symbol,))))
         if update.result().symbol != symbol or not batch.result() or candle.result().kline.symbol != symbol:
             raise RuntimeError("Unexpected stream contract")
-        if not isinstance(ticker.result().ask_price, Decimal) or not isinstance(candle.result().kline.close, Decimal):
-            raise TypeError("Expected decimal prices")
+        if not ticker.result().ask_price.is_finite() or not candle.result().kline.close.is_finite():
+            raise ValueError("Expected finite decimal prices from both streams")
         log.info(
             "public_market_verified",
             symbol=symbol,

@@ -1,27 +1,64 @@
 from decimal import ROUND_CEILING, Decimal
-from typing import Annotated, Self, override
+from typing import Annotated, Self
 
 from pydantic import (
     AliasPath,
+    BeforeValidator,
     ConfigDict,
     Field,
-    JsonValue,
     StrictBool,
     StrictInt,
-    TypeAdapter,
     field_validator,
     model_validator,
 )
 
+from aster_futures_api.enums import KlineInterval
 from aster_futures_api.models import (
     AsterResponse,
     Kline,
     NonNegativeAmount,
     PositiveAmount,
     Symbol,
+    SymbolQuery,
     TimestampMilliseconds,
     normalize_symbol,
 )
+
+
+class DepthQuery(SymbolQuery):
+    limit: StrictInt = Field(gt=0)
+
+
+class AggregateTradesQuery(SymbolQuery):
+    limit: StrictInt = Field(gt=0)
+    aggregate_id: StrictInt | None = Field(default=None, ge=0, serialization_alias="fromId")
+    start_time_milliseconds: StrictInt | None = Field(default=None, ge=0, serialization_alias="startTime")
+    end_time_milliseconds: StrictInt | None = Field(default=None, ge=0, serialization_alias="endTime")
+
+    @model_validator(mode="after")
+    def validate_range(self) -> Self:
+        if self.aggregate_id is not None:
+            if self.start_time_milliseconds is not None or self.end_time_milliseconds is not None:
+                raise ValueError("Choose a starting trade ID or a time range")
+        elif (
+            self.start_time_milliseconds is None
+            or self.end_time_milliseconds is None
+            or self.end_time_milliseconds < self.start_time_milliseconds
+        ):
+            raise ValueError("Expected an ordered trade time range")
+        return self
+
+
+class KlinesQuery(SymbolQuery):
+    interval: KlineInterval
+    end_time_milliseconds: StrictInt = Field(ge=0, serialization_alias="endTime")
+    limit: StrictInt = Field(gt=0)
+
+
+class MarkPriceKlinesQuery(SymbolQuery):
+    interval: KlineInterval
+    start_time_milliseconds: StrictInt = Field(ge=0, serialization_alias="startTime")
+    limit: StrictInt = Field(gt=0)
 
 
 class ServerTime(AsterResponse):
@@ -76,45 +113,40 @@ class FundingRate(AsterResponse):
     funding_time_milliseconds: TimestampMilliseconds = Field(alias="fundingTime")
 
 
-type KlineRow = tuple[
-    TimestampMilliseconds,
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-    NonNegativeAmount,
-    TimestampMilliseconds,
-    NonNegativeAmount,
-    Annotated[StrictInt, Field(ge=0)],
-    NonNegativeAmount,
-    NonNegativeAmount,
-    str,
-]
-KLINE_ROWS = TypeAdapter(list[KlineRow])
+class FundingRatesQuery(SymbolQuery):
+    start_time_milliseconds: StrictInt = Field(ge=0, serialization_alias="startTime")
+    limit: StrictInt = Field(gt=0)
+
+    def require_symbols(self, rates: list[FundingRate]) -> None:
+        if any(rate.symbol != self.symbol for rate in rates):
+            raise ValueError("Funding rates belong to another symbol")
 
 
-def parse_klines(data: JsonValue) -> list[Kline]:
-    rows = KLINE_ROWS.validate_python(data)
-    return [
-        Kline(
-            open_time_milliseconds=start,
-            open=opening,
-            high=high,
-            low=low,
-            close=close,
-            volume=volume,
-            close_time_milliseconds=end,
-            quote_volume=quote,
-            trade_count=count,
-            taker_buy_volume=buys,
-            taker_buy_quote_volume=buy_quote,
-        )
-        for start, opening, high, low, close, volume, end, quote, count, buys, buy_quote, _ in rows
-    ]
+def read_kline_row(row: object) -> dict[str, object]:
+    match row:
+        case [start, opening, high, low, close, volume, end, quote, count, buys, buy_quote, str()]:
+            return {
+                "open_time_milliseconds": start,
+                "open": opening,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": volume,
+                "close_time_milliseconds": end,
+                "quote_volume": quote,
+                "trade_count": count,
+                "taker_buy_volume": buys,
+                "taker_buy_quote_volume": buy_quote,
+            }
+        case _:
+            raise ValueError("Expected a twelve-field candle row")
+
+
+type MarketKline = Annotated[Kline, BeforeValidator(read_kline_row)]
 
 
 class LimitOrderSizing(AsterResponse):
-    model_config = ConfigDict(revalidate_instances="subclass-instances")
+    model_config = ConfigDict(extra="ignore", revalidate_instances="subclass-instances")
     price_tick_size: PositiveAmount = Field(validation_alias=AliasPath("PRICE_FILTER", "tickSize"))
     quantity_step_size: PositiveAmount = Field(validation_alias=AliasPath("LOT_SIZE", "stepSize"))
     minimum_quantity: PositiveAmount = Field(validation_alias=AliasPath("LOT_SIZE", "minQty"))
@@ -143,7 +175,7 @@ class LimitOrderSizing(AsterResponse):
             raise ValueError("Expected a finite positive price")
         return price // self.price_tick_size * self.price_tick_size
 
-    def get_buy_price_cap(self, mark_price: Decimal) -> Decimal:
+    def get_percent_price_limit(self, mark_price: Decimal) -> Decimal:
         if not mark_price.is_finite() or mark_price <= 0:
             raise ValueError("Expected a finite positive mark price")
         return self.floor_price(mark_price * self.buy_price_multiplier_up)
@@ -174,14 +206,8 @@ class SymbolRules(LimitOrderSizing):
             raise ValueError("Expected a finite nonnegative market quantity")
         return quantity // self.market_quantity_step_size * self.market_quantity_step_size
 
-    @override
     def get_buy_price_cap(self, mark_price: Decimal) -> Decimal:
-        return min(self.floor_price(self.maximum_price), super().get_buy_price_cap(mark_price))
-
-
-FILTER_ROWS = TypeAdapter(tuple[dict[str, JsonValue], ...])
-NON_CRYPTO_SYMBOL_TYPE = 1
-NON_CRYPTO_SUBTYPES = frozenset({"STOCK", "ETF", "Commodities"})
+        return min(self.floor_price(self.maximum_price), self.get_percent_price_limit(mark_price))
 
 
 class SymbolInformation(AsterResponse):
@@ -200,23 +226,22 @@ class SymbolInformation(AsterResponse):
     @field_validator("rules", mode="before")
     @classmethod
     def parse_filters(cls, value: object) -> object:
-        if isinstance(value, (SymbolRules, dict)):
-            return value
-        filters: dict[str, dict[str, JsonValue]] = {}
-        for row in FILTER_ROWS.validate_python(value):
-            name = row.get("filterType")
-            if not isinstance(name, str) or not name:
-                raise ValueError("Expected a trading filter type")
-            if name in filters:
-                raise ValueError("Duplicate trading filter")
-            filters[name] = row
-        return filters
+        match value:
+            case [*rows]:
+                filters: dict[str, object] = {}
+                for row in rows:
+                    match row:
+                        case {"filterType": str(name)} if name and name not in filters:
+                            filters[name] = row
+                        case _:
+                            raise ValueError("Expected named, unique trading filters")
+                return filters
+            case _:
+                return value
 
     @property
     def is_non_crypto(self) -> bool:
-        return self.symbol_type == NON_CRYPTO_SYMBOL_TYPE or bool(
-            NON_CRYPTO_SUBTYPES.intersection(self.underlying_sub_types)
-        )
+        return self.symbol_type == 1 or bool({"STOCK", "ETF", "Commodities"}.intersection(self.underlying_sub_types))
 
 
 class ExchangeInformation(AsterResponse):

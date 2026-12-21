@@ -1,24 +1,4 @@
-from enum import IntEnum, StrEnum
-
-
-class RateLimitKind(StrEnum):
-    HOST = "host"
-    IP_BAN = "ip_ban"
-    ORDERS = "orders"
-
-
-class ExchangeCode(IntEnum):
-    SUCCESS = 200
-    UNKNOWN = -1000
-    DISCONNECTED = -1001
-    RATE_LIMIT = -1003
-    UNEXPECTED_RESPONSE = -1006
-    BACKEND_TIMEOUT = -1007
-    ORDER_RATE_LIMIT = -1015
-    ORDER_NOT_FOUND = -2013
-    MARGIN_TYPE_ALREADY_SET = -4046
-    NONCE_EXPIRED = -4225
-    NONCE_WINDOW_PASSED = -4227
+from enum import StrEnum
 
 
 class OrderSide(StrEnum):

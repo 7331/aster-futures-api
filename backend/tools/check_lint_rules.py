@@ -1,5 +1,4 @@
 from pathlib import Path
-import re
 import subprocess
 from tempfile import TemporaryDirectory
 import tomllib
@@ -63,8 +62,7 @@ def main() -> None:
         for package, _, name in (key.rpartition(".") for key in banned)
     )
     findings = read_errors(["ruff", "check", "--output-format=concise", "-"], source=source)
-    matched = set(re.findall(r"TID251 .([^ ]+). is banned", findings))
-    if missing := banned.keys() - matched:
+    if missing := {name for name in banned if f"TID251 `{name}` is banned" not in findings}:
         raise SystemExit(f"Ruff missed {sorted(missing)}")
     expected = {name for name, level in config["ty"]["rules"].items() if level == "error"}
     with TemporaryDirectory(dir=Path.cwd()) as temp:
@@ -75,7 +73,7 @@ def main() -> None:
         errors = read_errors(
             ["ty", "check", "--output-format=concise", "--extra-search-path", str(folder), str(example)]
         )
-    if missing := expected - set(re.findall(r"error\[([a-z-]+)\]", errors)):
+    if missing := {name for name in expected if f"error[{name}]" not in errors}:
         raise SystemExit(f"ty missed {sorted(missing)}")
 
 
