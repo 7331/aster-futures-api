@@ -77,7 +77,7 @@ async def positions(*, user_address: str, private_key: SecretStr) -> list[Positi
     signer = Signer(user_address=user_address, private_key=private_key)
     async with open_httpx_client(signer=signer) as httpx_client:
         account = AccountAPI(httpx_client=httpx_client)
-        return await account.fetch_positions()
+        return await account.fetch_all_positions()
 ```
 
 Your application supplies the wallet address and the agent's private key. Use a single signer per trading session. Give `OrdersAPI(httpx_client=httpx_client)` the same signed client as `AccountAPI`. Use the signed client only for private V3 endpoints.
@@ -98,7 +98,7 @@ Replace the root `AsterAPI` with the services you use. Import them from the doma
 
 Use `OrderQuery` or `ClientOrderQuery` with `fetch_order`. It returns an `Order`, as does `place_order`. Require a creation time when reconciling a lookup. `fetch_server_time()` returns milliseconds as an integer.
 
-Import `UserTradesQuery` from `account.models`. Import `OrderBookDepthQuery`, `AggregateTradesQuery` and `AggregateTradesFromIdQuery` from `market.models`. For aggregate trades, start with a time interval and continue with `AggregateTradesFromIdQuery(symbol=symbol, from_aggregate_trade_id=last_trade.aggregate_id + 1, limit=100)`.
+Import `UserTradesQuery` from `account.models`. Import `OrderBookDepthQuery`, `AggregateTradesQuery` and `AggregateTradesFromIdQuery` from `market.models`. For aggregate trades, start with a time interval and continue with `AggregateTradesFromIdQuery(symbol=symbol, from_aggregate_trade_id=last_trade.aggregate_trade_id + 1, limit=100)`.
 
 ## Development
 

@@ -1,33 +1,22 @@
 from decimal import Decimal
-from typing import Literal
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    PositiveInt,
-    StrictBool,
-    StrictInt,
-    WebsocketUrl,
-    field_validator,
-)
+from pydantic import BaseModel, Field, field_validator
 
 from aster_futures_api.enums import KlineInterval, OrderSide, OrderStatus, OrderType
-from aster_futures_api.models import AsterModel, Kline, Symbol
+from aster_futures_api.models import AsterModel
 from aster_futures_api.streams.enums import StreamEventKind
 
 
 class StreamSettings(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    stream_url: WebsocketUrl = WebsocketUrl("wss://fstream.asterdex.com/stream?streams=")
-    ping_interval_seconds: PositiveInt = 15
-    open_timeout_seconds: PositiveInt = 30
-    mark_timeout_seconds: PositiveInt = 5
-    book_timeout_seconds: PositiveInt = 15
-    kline_timeout_seconds: PositiveInt = 120
-    reconnect_seconds: PositiveInt = 3
-    maximum_reconnect_seconds: PositiveInt = 30
-    warning_interval_seconds: PositiveInt = 600
+    stream_url: str = "wss://fstream.asterdex.com/stream?streams="
+    ping_interval_seconds: int = 15
+    open_timeout_seconds: int = 30
+    mark_timeout_seconds: int = 5
+    book_timeout_seconds: int = 15
+    kline_timeout_seconds: int = 120
+    reconnect_seconds: int = 3
+    maximum_reconnect_seconds: int = 30
+    warning_interval_seconds: int = 600
 
 
 class StreamEvent(BaseModel):
@@ -38,55 +27,66 @@ class StreamEvent(BaseModel):
     dropped: int = 0
 
 
-class MarketUpdate(AsterModel, frozen=True):
-    event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
-    symbol: Symbol = Field(validation_alias="s")
+class MarketUpdate(AsterModel):
+    event_time_milliseconds: int = Field(alias="E")
+    symbol: str = Field(alias="s")
 
 
 class MarkPriceUpdate(MarketUpdate):
-    mark_price: Decimal = Field(validation_alias="p", gt=0)
-    index_price: Decimal = Field(validation_alias="i", ge=0)
-    funding_rate: Decimal | None = Field(None, validation_alias="r")
-    next_funding_time_milliseconds: StrictInt | None = Field(None, validation_alias="T", ge=0)
+    mark_price: Decimal = Field(alias="p")
+    index_price: Decimal = Field(alias="i")
+    funding_rate: Decimal | None = Field(None, alias="r")
+    next_funding_time_milliseconds: int | None = Field(None, alias="T")
 
     @field_validator("funding_rate", mode="before")
     @classmethod
-    def read_funding_rate(cls, value: object) -> object:
-        return None if value == "" else value
+    def read_funding_rate(cls, funding_rate: str) -> str | None:
+        return funding_rate or None
 
 
 class LiquidationOrder(AsterModel):
-    symbol: Symbol = Field(validation_alias="s")
-    side: OrderSide = Field(validation_alias="S")
-    order_type: OrderType = Field(validation_alias="o")
-    price: Decimal = Field(validation_alias="p", ge=0)
-    average_price: Decimal = Field(validation_alias="ap", ge=0)
-    quantity: Decimal = Field(validation_alias="q", gt=0)
-    filled_quantity: Decimal = Field(validation_alias="z", ge=0)
-    status: OrderStatus = Field(validation_alias="X")
-    trade_time_milliseconds: StrictInt = Field(validation_alias="T", gt=0)
+    symbol: str = Field(alias="s")
+    side: OrderSide = Field(alias="S")
+    order_type: OrderType = Field(alias="o")
+    price: Decimal = Field(alias="p")
+    average_price: Decimal = Field(alias="ap")
+    quantity: Decimal = Field(alias="q")
+    filled_quantity: Decimal = Field(alias="z")
+    status: OrderStatus = Field(alias="X")
+    trade_time_milliseconds: int = Field(alias="T")
 
 
 class LiquidationEvent(AsterModel):
-    event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
-    order: LiquidationOrder = Field(validation_alias="o")
+    event_time_milliseconds: int = Field(alias="E")
+    order: LiquidationOrder = Field(alias="o")
 
 
-class StreamKline(Kline):
-    symbol: Symbol = Field(validation_alias="s")
-    interval: Literal[KlineInterval.MINUTE] = Field(validation_alias="i")
-    is_closed: StrictBool = Field(validation_alias="x")
+class StreamKline(AsterModel):
+    symbol: str = Field(alias="s")
+    interval: KlineInterval = Field(alias="i")
+    open_time_milliseconds: int = Field(alias="t")
+    close_time_milliseconds: int = Field(alias="T")
+    open: Decimal = Field(alias="o")
+    high: Decimal = Field(alias="h")
+    low: Decimal = Field(alias="l")
+    close: Decimal = Field(alias="c")
+    volume: Decimal = Field(alias="v")
+    quote_volume: Decimal = Field(alias="q")
+    trade_count: int = Field(alias="n")
+    taker_buy_volume: Decimal = Field(alias="V")
+    taker_buy_quote_volume: Decimal = Field(alias="Q")
+    is_closed: bool = Field(alias="x")
 
 
 class KlineEvent(MarketUpdate):
-    kline: StreamKline = Field(validation_alias="k")
+    kline: StreamKline = Field(alias="k")
 
 
 class BookTickerUpdate(MarketUpdate):
-    bid_price: Decimal = Field(validation_alias="b", ge=0)
-    bid_quantity: Decimal = Field(validation_alias="B", ge=0)
-    ask_price: Decimal = Field(validation_alias="a", ge=0)
-    ask_quantity: Decimal = Field(validation_alias="A", ge=0)
+    bid_price: Decimal = Field(alias="b")
+    bid_quantity: Decimal = Field(alias="B")
+    ask_price: Decimal = Field(alias="a")
+    ask_quantity: Decimal = Field(alias="A")
 
 
 class StreamMessage(BaseModel):

@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from aster_futures_api.streams.enums import StreamEventKind
 from aster_futures_api.streams.models import StreamEvent, StreamSettings
 from aster_futures_api.streams.service import StreamsAPI
-from pydantic import WebsocketUrl
 import structlog
 import uvloop
 from websockets.asyncio.server import ServerConnection, serve
@@ -56,9 +55,7 @@ async def exercise_recovery() -> None:
         port = server.sockets[0].getsockname()[1]
         url = f"ws://127.0.0.1:{port}/stream?streams="
         async with (
-            aclosing(
-                StreamsAPI(configuration=StreamSettings(stream_url=WebsocketUrl(url)), on_event=events.append)
-            ) as streams,
+            aclosing(StreamsAPI(configuration=StreamSettings(stream_url=url), on_event=events.append)) as streams,
             aclosing(streams.stream_mark_prices()) as marks,
         ):
             for expected_connection in range(1, RECOVERY_COUNT + 2):

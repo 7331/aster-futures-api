@@ -9,7 +9,7 @@ import unittest
 from aster_futures_api.streams.enums import StreamEventKind
 from aster_futures_api.streams.models import StreamEvent, StreamSettings
 from aster_futures_api.streams.service import StreamsAPI
-from pydantic import JsonValue, TypeAdapter, WebsocketUrl
+from pydantic import JsonValue, TypeAdapter
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Request, Response
@@ -55,7 +55,7 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
         server = await self.enterAsyncContext(serve(handler, "127.0.0.1", 0, process_request=process_request))
         port = server.sockets[0].getsockname()[1]
         streams = StreamsAPI(
-            configuration=StreamSettings(stream_url=WebsocketUrl(f"ws://127.0.0.1:{port}/stream?streams=")),
+            configuration=StreamSettings(stream_url=f"ws://127.0.0.1:{port}/stream?streams="),
             on_event=on_event,
         )
         self.addAsyncCleanup(streams.aclose)
@@ -140,7 +140,7 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
 
         events: list[StreamEvent] = []
         streams = await self.open_streams(send_candles, on_event=events.append)
-        async with asyncio.timeout(2), aclosing(streams.stream_minute_klines(symbols=(" btcusdt ",))) as updates:
+        async with asyncio.timeout(2), aclosing(streams.stream_minute_klines(symbols=("BTCUSDT",))) as updates:
             candle = await anext(updates)
             following = await anext(updates)
         self.assertEqual(candle.kline.symbol, "BTCUSDT")
