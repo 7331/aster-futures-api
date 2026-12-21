@@ -1,18 +1,18 @@
 from enum import StrEnum
 
 
-class AsterOrderSide(StrEnum):
+class OrderSide(StrEnum):
     BUY = "BUY"
     SELL = "SELL"
 
 
-class AsterPositionSide(StrEnum):
+class PositionSide(StrEnum):
     LONG = "LONG"
     SHORT = "SHORT"
     BOTH = "BOTH"
 
 
-class AsterOrderType(StrEnum):
+class OrderType(StrEnum):
     MARKET = "MARKET"
     LIMIT = "LIMIT"
     STOP = "STOP"
@@ -22,7 +22,7 @@ class AsterOrderType(StrEnum):
     TRAILING_STOP_MARKET = "TRAILING_STOP_MARKET"
 
 
-class AsterOrderStatus(StrEnum):
+class OrderStatus(StrEnum):
     NEW = "NEW"
     PARTIALLY_FILLED = "PARTIALLY_FILLED"
     FILLED = "FILLED"
@@ -32,9 +32,9 @@ class AsterOrderStatus(StrEnum):
 
     @property
     def is_final(self) -> bool:
-        return self not in {AsterOrderStatus.NEW, AsterOrderStatus.PARTIALLY_FILLED}
+        return self not in {OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED}
 
 
-class AsterKlineInterval(StrEnum):
+class KlineInterval(StrEnum):
     MINUTE = "1m"
     HOUR = "1h"

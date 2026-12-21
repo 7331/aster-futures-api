@@ -1,100 +1,86 @@
 from decimal import Decimal
-from typing import Literal, Self
+from typing import Literal
 
-from pydantic import Field, StrictInt, ValidationInfo, field_validator, model_validator
+from pydantic import Field, PositiveInt, StrictInt
 
-from aster_futures_api.account.enums import AsterMarginType
-from aster_futures_api.enums import AsterOrderSide, AsterPositionSide
-from aster_futures_api.models import (
-    AsterBody,
-    AsterPositiveAmount,
-    AsterResponse,
-    AsterSymbol,
-    AsterSymbolQuery,
-    AsterSymbolResponse,
-    AsterTimestampMilliseconds,
-)
+from aster_futures_api.account.enums import MarginType
+from aster_futures_api.enums import OrderSide, PositionSide
+from aster_futures_api.models import AsterModel, Symbol, SymbolQuery
 
 
-class AsterTradesQuery(AsterSymbolQuery):
-    limit: StrictInt = Field(gt=0)
-    start_time_milliseconds: StrictInt | None = Field(default=None, ge=0, serialization_alias="startTime")
+class UserTradesQuery(SymbolQuery):
+    limit: PositiveInt
+    start_time_milliseconds: int | None = Field(None, ge=0, serialization_alias="startTime")
 
 
-class AsterMarginTypeBody(AsterBody):
-    symbol: AsterSymbol
-    margin_type: AsterMarginType
+class MarginTypeBody(AsterModel, extra="forbid", strict=True, frozen=True):
+    symbol: Symbol
+    margin_type: MarginType
 
 
-class AsterLeverageBody(AsterBody):
-    symbol: AsterSymbol
-    leverage: StrictInt = Field(gt=0)
+class LeverageBody(AsterModel, extra="forbid", strict=True, frozen=True):
+    symbol: Symbol
+    leverage: PositiveInt
 
 
-class AsterMarginTypeChange(AsterResponse):
+class MarginTypeChange(AsterModel):
     code: Literal[200, "200"]
-    message: str | None = Field(default=None, validation_alias="msg")
+    message: str | None = Field(None, validation_alias="msg")
 
 
-class AsterAssetBalance(AsterResponse):
+class LeverageChange(AsterModel):
+    symbol: Symbol
+    leverage: StrictInt = Field(gt=0)
+    maximum_notional_value: Decimal | None = Field(None, validation_alias="maxNotionalValue")
+
+
+class AssetBalance(AsterModel):
     asset: str = Field(min_length=1)
     balance: Decimal
     available_balance: Decimal
     max_withdraw_amount: Decimal | None = None
 
 
-class AsterPosition(AsterSymbolResponse):
-    position_side: AsterPositionSide
-    position_amount: Decimal = Field(alias="positionAmt")
+class Position(AsterModel):
+    symbol: Symbol
+    position_side: PositionSide
+    position_amount: Decimal = Field(validation_alias="positionAmt")
     entry_price: Decimal
     mark_price: Decimal
     liquidation_price: Decimal
     isolated_margin: Decimal
     leverage: Decimal
-    margin_type: AsterMarginType
-    unrealized_profit: Decimal = Field(alias="unRealizedProfit")
-
-    @field_validator("margin_type", mode="before")
-    @classmethod
-    def read_margin_type(cls, value: object) -> object:
-        return {"cross": AsterMarginType.CROSSED, "isolated": AsterMarginType.ISOLATED}.get(str(value).lower(), value)
+    margin_type: Literal["cross", "isolated"]
+    unrealized_profit: Decimal = Field(validation_alias="unRealizedProfit")
 
 
-class AsterUserTrade(AsterSymbolResponse):
-    trade_id: StrictInt = Field(alias="id", ge=0)
+class UserTrade(AsterModel):
+    symbol: Symbol
+    trade_id: StrictInt = Field(validation_alias="id", ge=0)
     order_id: StrictInt = Field(gt=0)
-    side: AsterOrderSide
-    position_side: AsterPositionSide
-    price: AsterPositiveAmount
-    quantity: AsterPositiveAmount = Field(alias="qty")
+    side: OrderSide
+    position_side: PositionSide
+    price: Decimal = Field(gt=0)
+    quantity: Decimal = Field(validation_alias="qty", gt=0)
     commission: Decimal
     commission_asset: str
-    time_milliseconds: AsterTimestampMilliseconds = Field(alias="time")
+    time_milliseconds: StrictInt = Field(validation_alias="time", gt=0)
 
 
-class AsterCommissionRate(AsterSymbolResponse):
+class CommissionRate(AsterModel):
+    symbol: Symbol
     maker_commission_rate: Decimal
     taker_commission_rate: Decimal
 
 
-class AsterLeverageBracket(AsterResponse):
+class LeverageBracket(AsterModel):
     bracket: int
     initial_leverage: int
     notional_cap: Decimal
     notional_floor: Decimal
-    maintenance_margin_ratio: Decimal = Field(alias="maintMarginRatio")
+    maintenance_margin_ratio: Decimal = Field(validation_alias="maintMarginRatio")
 
 
-class AsterSymbolLeverageBrackets(AsterResponse):
-    symbol: AsterSymbol
-    brackets: tuple[AsterLeverageBracket, ...]
-
-
-class AsterLeverageChange(AsterSymbolResponse):
-    leverage: StrictInt = Field(gt=0)
-
-    @model_validator(mode="after")
-    def validate_leverage(self, info: ValidationInfo) -> Self:
-        if info.context is not None and self.leverage != info.context.leverage:
-            raise ValueError("Aster returned a different leverage")
-        return self
+class LeverageBrackets(AsterModel):
+    symbol: Symbol
+    brackets: tuple[LeverageBracket, ...]

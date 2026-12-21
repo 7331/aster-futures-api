@@ -3,91 +3,83 @@ from pydantic import TypeAdapter
 import structlog
 
 from aster_futures_api.account.models import (
-    AsterAssetBalance,
-    AsterCommissionRate,
-    AsterLeverageBody,
-    AsterLeverageChange,
-    AsterMarginTypeBody,
-    AsterMarginTypeChange,
-    AsterPosition,
-    AsterSymbolLeverageBrackets,
-    AsterTradesQuery,
-    AsterUserTrade,
+    AssetBalance,
+    CommissionRate,
+    LeverageBody,
+    LeverageBrackets,
+    LeverageChange,
+    MarginTypeBody,
+    MarginTypeChange,
+    Position,
+    UserTrade,
+    UserTradesQuery,
 )
-from aster_futures_api.client import require_credentials
-from aster_futures_api.models import AsterResponse, AsterSymbolQuery
+from aster_futures_api.models import OptionalSymbolQuery, SymbolQuery
 
 logger = structlog.get_logger(__name__)
 
 
-class AsterAccountAPI:
+class AccountAPI:
     def __init__(self, *, httpx_client: httpx.AsyncClient) -> None:
         self.httpx_client = httpx_client
-        self.authentication = httpx_client.auth or require_credentials
 
-    async def fetch_balances(self) -> list[AsterAssetBalance]:
-        response = await self.httpx_client.get(url="/fapi/v3/balance", auth=self.authentication)
-        response.raise_for_status()
-        balances = TypeAdapter(list[AsterAssetBalance], config=AsterResponse.model_config).validate_json(
-            response.content
-        )
-        logger.info("aster_balances_fetched", count=len(balances))
-        return balances
+    async def fetch_balances(self) -> list[AssetBalance]:
+        http_response = await self.httpx_client.get(url="/fapi/v3/balance")
+        http_response.raise_for_status()
+        asset_balances = TypeAdapter(list[AssetBalance]).validate_json(http_response.content)
+        logger.info("asset_balances_fetched", count=len(asset_balances))
+        return asset_balances
 
-    async def fetch_positions(self, *, symbol: str | None = None) -> list[AsterPosition]:
-        query = AsterSymbolQuery(symbol=symbol) if symbol is not None else None
-        response = await self.httpx_client.get(
-            url="/fapi/v3/positionRisk", params=query.to_params() if query else None, auth=self.authentication
+    async def fetch_positions(self, *, symbol: str | None = None) -> list[Position]:
+        query = OptionalSymbolQuery(symbol=symbol)
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/positionRisk", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        response.raise_for_status()
-        positions = TypeAdapter(list[AsterPosition], config=AsterResponse.model_config).validate_json(
-            response.content, context=query
-        )
-        logger.info("aster_positions_fetched", query=query, count=len(positions))
+        http_response.raise_for_status()
+        positions = TypeAdapter(list[Position]).validate_json(http_response.content)
+        logger.info("positions_fetched", symbol=query.symbol, count=len(positions))
         return positions
 
-    async def fetch_commission_rate(self, *, symbol: str) -> AsterCommissionRate:
-        query = AsterSymbolQuery(symbol=symbol)
-        response = await self.httpx_client.get(
-            url="/fapi/v3/commissionRate", params=query.to_params(), auth=self.authentication
+    async def fetch_commission_rate(self, *, symbol: str) -> CommissionRate:
+        query = SymbolQuery(symbol=symbol)
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/commissionRate", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        response.raise_for_status()
-        rate = AsterCommissionRate.model_validate_json(response.content, context=query)
-        logger.info("aster_commission_rate_fetched", symbol=rate.symbol)
-        return rate
+        http_response.raise_for_status()
+        commission_rate = CommissionRate.model_validate_json(http_response.content)
+        logger.info("commission_rate_fetched", symbol=query.symbol)
+        return commission_rate
 
-    async def fetch_leverage_brackets(self) -> tuple[AsterSymbolLeverageBrackets, ...]:
-        response = await self.httpx_client.get(url="/fapi/v3/leverageBrackets", auth=self.authentication)
-        response.raise_for_status()
-        brackets = TypeAdapter(
-            tuple[AsterSymbolLeverageBrackets, ...], config=AsterResponse.model_config
-        ).validate_json(response.content)
-        logger.info("aster_leverage_brackets_fetched", count=len(brackets))
-        return brackets
+    async def fetch_leverage_brackets(self) -> tuple[LeverageBrackets, ...]:
+        http_response = await self.httpx_client.get(url="/fapi/v3/leverageBrackets")
+        http_response.raise_for_status()
+        leverage_brackets = TypeAdapter(tuple[LeverageBrackets, ...]).validate_json(http_response.content)
+        logger.info("leverage_brackets_fetched", count=len(leverage_brackets))
+        return leverage_brackets
 
-    async def fetch_trades(self, *, query: AsterTradesQuery) -> list[AsterUserTrade]:
-        response = await self.httpx_client.get(
-            url="/fapi/v3/userTrades", params=query.to_params(), auth=self.authentication
+    async def fetch_user_trades(self, *, query: UserTradesQuery) -> list[UserTrade]:
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/userTrades", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        response.raise_for_status()
-        trades = TypeAdapter(list[AsterUserTrade], config=AsterResponse.model_config).validate_json(
-            response.content, context=query
-        )
-        logger.info("aster_trades_fetched", query=query, count=len(trades))
-        return trades
+        http_response.raise_for_status()
+        user_trades = TypeAdapter(list[UserTrade]).validate_json(http_response.content)
+        logger.info("user_trades_fetched", symbol=query.symbol, count=len(user_trades))
+        return user_trades
 
-    async def set_margin_type(self, *, body: AsterMarginTypeBody) -> AsterMarginTypeChange:
-        response = await self.httpx_client.post(
-            url="/fapi/v3/marginType", data=body.to_data(), auth=self.authentication
+    async def set_margin_type(self, *, body: MarginTypeBody) -> MarginTypeChange:
+        http_response = await self.httpx_client.post(
+            url="/fapi/v3/marginType", data=body.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        response.raise_for_status()
-        change = AsterMarginTypeChange.model_validate_json(response.content)
-        logger.info("aster_margin_type_set", body=body)
-        return change
+        http_response.raise_for_status()
+        margin_type_change = MarginTypeChange.model_validate_json(http_response.content)
+        logger.info("margin_type_set", symbol=body.symbol, margin_type=body.margin_type)
+        return margin_type_change
 
-    async def set_leverage(self, *, body: AsterLeverageBody) -> AsterLeverageChange:
-        response = await self.httpx_client.post(url="/fapi/v3/leverage", data=body.to_data(), auth=self.authentication)
-        response.raise_for_status()
-        change = AsterLeverageChange.model_validate_json(response.content, context=body)
-        logger.info("aster_leverage_set", body=body)
-        return change
+    async def set_leverage(self, *, body: LeverageBody) -> LeverageChange:
+        http_response = await self.httpx_client.post(
+            url="/fapi/v3/leverage", data=body.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        leverage_change = LeverageChange.model_validate_json(http_response.content)
+        logger.info("leverage_set", symbol=body.symbol, leverage=body.leverage)
+        return leverage_change

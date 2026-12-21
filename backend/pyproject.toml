@@ -1,6 +1,6 @@
 [project]
 name = "aster-futures-api"
-version = "0.4.0"
+version = "0.5.0"
 description = "Async Aster Futures V3 quotes, market streams and signed trading"
 requires-python = ">=3.15"
 dependencies = [
@@ -102,15 +102,13 @@ root_package = "aster_futures_api"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "Only the root service composes endpoints"
+name = "Domain services are independent"
 type = "layers"
 containers = ["aster_futures_api"]
 layers = [
-    "service",
     "market | orders | streams | account",
     "client",
-    "authentication",
-    "models | enums | configuration",
+    "models | enums",
 ]
 
 [[tool.importlinter.contracts]]
@@ -119,6 +117,6 @@ type = "forbidden"
 source_modules = ["aster_futures_api.models", "aster_futures_api.*.models"]
 forbidden_modules = [
     "httpx", "httpx_retries", "websockets", "eth_account",
-    "aster_futures_api.service", "aster_futures_api.*.service", "aster_futures_api.authentication",
+    "aster_futures_api.*.service",
     "aster_futures_api.client", "aster_futures_api.streams.client",
 ]

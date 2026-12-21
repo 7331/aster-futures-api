@@ -1,101 +1,123 @@
 import httpx
-from pydantic import TypeAdapter
+from pydantic import PositiveInt, TypeAdapter
 import structlog
 
 from aster_futures_api.market.models import (
-    AsterAggregateTrade,
-    AsterAggregateTradesQuery,
-    AsterBookTicker,
-    AsterDepthQuery,
-    AsterExchangeInformation,
-    AsterFundingRate,
-    AsterFundingRatesQuery,
-    AsterKlinesQuery,
-    AsterMarketKline,
-    AsterMarkPriceIndex,
-    AsterMarkPriceKlinesQuery,
-    AsterOrderBookDepth,
-    AsterServerTime,
-    AsterTickerPrice,
+    AggregateTrade,
+    AggregateTradesFromIdQuery,
+    AggregateTradesQuery,
+    BookTicker,
+    ExchangeInformation,
+    FundingRate,
+    FundingRatesQuery,
+    KlinesQuery,
+    MarkPrice,
+    MarkPriceKlinesQuery,
+    OrderBook,
+    OrderBookDepthQuery,
+    PriceTicker,
 )
-from aster_futures_api.models import AsterKline, AsterSymbolQuery
+from aster_futures_api.models import Kline, SymbolQuery
 
 logger = structlog.get_logger(__name__)
 
 
-class AsterMarketAPI:
+class MarketAPI:
     def __init__(self, *, httpx_client: httpx.AsyncClient) -> None:
         self.httpx_client = httpx_client
 
-    async def fetch_server_time(self) -> AsterServerTime:
-        response = await self.httpx_client.get(url="/fapi/v3/time", auth=None)
-        response.raise_for_status()
-        clock = AsterServerTime.model_validate_json(response.content)
-        logger.info("aster_server_time_fetched")
-        return clock
+    async def fetch_server_time(self) -> int:
+        http_response = await self.httpx_client.get(url="/fapi/v3/time")
+        http_response.raise_for_status()
+        server_clock = TypeAdapter(dict[str, PositiveInt]).validate_json(http_response.content, strict=True)
+        server_time_milliseconds = server_clock["serverTime"]
+        logger.info("server_time_fetched")
+        return server_time_milliseconds
 
-    async def fetch_exchange_information(self) -> AsterExchangeInformation:
-        response = await self.httpx_client.get(url="/fapi/v3/exchangeInfo", auth=None)
-        response.raise_for_status()
-        listings = AsterExchangeInformation.model_validate_json(response.content)
-        logger.info("aster_exchange_information_fetched", symbols=len(listings.symbols))
-        return listings
+    async def fetch_exchange_information(self) -> ExchangeInformation:
+        http_response = await self.httpx_client.get(url="/fapi/v3/exchangeInfo")
+        http_response.raise_for_status()
+        exchange_information = ExchangeInformation.model_validate_json(http_response.content)
+        logger.info("exchange_information_fetched", symbol_count=len(exchange_information.symbols))
+        return exchange_information
 
-    async def fetch_price(self, *, symbol: str) -> AsterTickerPrice:
-        query = AsterSymbolQuery(symbol=symbol)
-        response = await self.httpx_client.get(url="/fapi/v3/ticker/price", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        price = AsterTickerPrice.model_validate_json(response.content, context=query)
-        logger.info("aster_price_fetched", symbol=price.symbol)
-        return price
+    async def fetch_price(self, *, symbol: str) -> PriceTicker:
+        query = SymbolQuery(symbol=symbol)
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/ticker/price", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        price_ticker = PriceTicker.model_validate_json(http_response.content)
+        logger.info("price_ticker_fetched", symbol=query.symbol)
+        return price_ticker
 
-    async def fetch_mark(self, *, symbol: str) -> AsterMarkPriceIndex:
-        query = AsterSymbolQuery(symbol=symbol)
-        response = await self.httpx_client.get(url="/fapi/v3/premiumIndex", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        mark = AsterMarkPriceIndex.model_validate_json(response.content, context=query)
-        logger.info("aster_mark_fetched", symbol=mark.symbol)
-        return mark
+    async def fetch_mark_price(self, *, symbol: str) -> MarkPrice:
+        query = SymbolQuery(symbol=symbol)
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/premiumIndex", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        mark_price = MarkPrice.model_validate_json(http_response.content)
+        logger.info("mark_price_fetched", symbol=query.symbol)
+        return mark_price
 
-    async def fetch_book(self, *, symbol: str) -> AsterBookTicker:
-        query = AsterSymbolQuery(symbol=symbol)
-        response = await self.httpx_client.get(url="/fapi/v3/ticker/bookTicker", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        book = AsterBookTicker.model_validate_json(response.content, context=query)
-        logger.info("aster_book_fetched", symbol=book.symbol)
-        return book
+    async def fetch_book_ticker(self, *, symbol: str) -> BookTicker:
+        query = SymbolQuery(symbol=symbol)
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/ticker/bookTicker", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        book_ticker = BookTicker.model_validate_json(http_response.content)
+        logger.info("book_ticker_fetched", symbol=query.symbol)
+        return book_ticker
 
-    async def fetch_order_book_depth(self, *, query: AsterDepthQuery) -> AsterOrderBookDepth:
-        response = await self.httpx_client.get(url="/fapi/v3/depth", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        depth = AsterOrderBookDepth.model_validate_json(response.content)
-        logger.info("aster_depth_fetched", query=query, bids=len(depth.bids), asks=len(depth.asks))
-        return depth
+    async def fetch_order_book_depth(self, *, query: OrderBookDepthQuery) -> OrderBook:
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/depth", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        order_book = OrderBook.model_validate_json(http_response.content)
+        logger.info(
+            "order_book_depth_fetched", symbol=query.symbol, bids=len(order_book.bids), asks=len(order_book.asks)
+        )
+        return order_book
 
-    async def fetch_aggregate_trades(self, *, query: AsterAggregateTradesQuery) -> list[AsterAggregateTrade]:
-        response = await self.httpx_client.get(url="/fapi/v3/aggTrades", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        trades = TypeAdapter(list[AsterAggregateTrade]).validate_json(response.content)
-        logger.info("aster_aggregate_trades_fetched", query=query, count=len(trades))
-        return trades
+    async def fetch_aggregate_trades(
+        self, *, query: AggregateTradesQuery | AggregateTradesFromIdQuery
+    ) -> list[AggregateTrade]:
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/aggTrades", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        aggregate_trades = TypeAdapter(list[AggregateTrade]).validate_json(http_response.content)
+        logger.info("aggregate_trades_fetched", symbol=query.symbol, count=len(aggregate_trades))
+        return aggregate_trades
 
-    async def fetch_funding_rates(self, *, query: AsterFundingRatesQuery) -> list[AsterFundingRate]:
-        response = await self.httpx_client.get(url="/fapi/v3/fundingRate", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        rates = TypeAdapter(list[AsterFundingRate]).validate_json(response.content, context=query)
-        logger.info("aster_funding_rates_fetched", query=query, count=len(rates))
-        return rates
+    async def fetch_funding_rates(self, *, query: FundingRatesQuery) -> list[FundingRate]:
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/fundingRate", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        funding_rates = TypeAdapter(list[FundingRate]).validate_json(http_response.content)
+        logger.info("funding_rates_fetched", symbol=query.symbol, count=len(funding_rates))
+        return funding_rates
 
-    async def fetch_klines(self, *, query: AsterKlinesQuery) -> list[AsterKline]:
-        response = await self.httpx_client.get(url="/fapi/v3/klines", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        candles = TypeAdapter(list[AsterMarketKline]).validate_json(response.content)
-        logger.info("aster_klines_fetched", query=query, count=len(candles))
-        return candles
+    async def fetch_klines(self, *, query: KlinesQuery) -> list[Kline]:
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/klines", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        klines = TypeAdapter(list[Kline]).validate_json(http_response.content)
+        logger.info("klines_fetched", symbol=query.symbol, interval=query.interval, count=len(klines))
+        return klines
 
-    async def fetch_mark_price_klines(self, *, query: AsterMarkPriceKlinesQuery) -> list[AsterKline]:
-        response = await self.httpx_client.get(url="/fapi/v3/markPriceKlines", params=query.to_params(), auth=None)
-        response.raise_for_status()
-        candles = TypeAdapter(list[AsterMarketKline]).validate_json(response.content)
-        logger.info("aster_mark_price_klines_fetched", query=query, count=len(candles))
-        return candles
+    async def fetch_mark_price_klines(self, *, query: MarkPriceKlinesQuery) -> list[Kline]:
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/markPriceKlines", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        mark_price_klines = TypeAdapter(list[Kline]).validate_json(http_response.content)
+        logger.info(
+            "mark_price_klines_fetched", symbol=query.symbol, interval=query.interval, count=len(mark_price_klines)
+        )
+        return mark_price_klines

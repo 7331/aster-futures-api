@@ -2,65 +2,59 @@ import httpx
 from pydantic import TypeAdapter
 import structlog
 
-from aster_futures_api.client import require_credentials
-from aster_futures_api.models import AsterResponse, AsterSymbolQuery
+from aster_futures_api.models import OptionalSymbolQuery
 from aster_futures_api.orders.models import (
-    AsterCanceledOrder,
-    AsterCancelOrderBody,
-    AsterClientOrderQuery,
-    AsterNewOrderBody,
-    AsterOpenOrder,
-    AsterOrderDetails,
-    AsterOrderQuery,
-    AsterPlacedOrder,
+    CanceledOrder,
+    CancelOrderBody,
+    ClientOrderQuery,
+    NewOrder,
+    OpenOrder,
+    Order,
+    OrderQuery,
 )
 
 logger = structlog.get_logger(__name__)
 
 
-class AsterOrdersAPI:
+class OrdersAPI:
     def __init__(self, *, httpx_client: httpx.AsyncClient) -> None:
         self.httpx_client = httpx_client
-        self.authentication = httpx_client.auth or require_credentials
 
-    async def fetch_open_orders(self, *, symbol: str | None = None) -> list[AsterOpenOrder]:
-        query = AsterSymbolQuery(symbol=symbol) if symbol is not None else None
-        response = await self.httpx_client.get(
-            url="/fapi/v3/openOrders", params=query.to_params() if query else None, auth=self.authentication
+    async def fetch_open_orders(self, *, symbol: str | None = None) -> list[OpenOrder]:
+        query = OptionalSymbolQuery(symbol=symbol)
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/openOrders", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        response.raise_for_status()
-        orders = TypeAdapter(list[AsterOpenOrder], config=AsterResponse.model_config).validate_json(
-            response.content, context=query
+        http_response.raise_for_status()
+        open_orders = TypeAdapter(list[OpenOrder]).validate_json(http_response.content)
+        logger.info("open_orders_fetched", symbol=query.symbol, count=len(open_orders))
+        return open_orders
+
+    async def fetch_order(self, *, query: OrderQuery | ClientOrderQuery) -> Order:
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/order", params=query.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        logger.info("aster_open_orders_fetched", query=query, count=len(orders))
-        return orders
-
-    async def fetch_order(self, *, query: AsterOrderQuery) -> AsterOrderDetails:
-        response = await self.httpx_client.get(url="/fapi/v3/order", params=query.to_params(), auth=self.authentication)
-        response.raise_for_status()
-        order = AsterOrderDetails.model_validate_json(response.content, context=query)
-        logger.info("aster_order_fetched", symbol=order.symbol, order_id=order.order_id)
+        http_response.raise_for_status()
+        order = Order.model_validate_json(http_response.content)
+        logger.info("order_fetched", symbol=query.symbol, order_id=order.order_id)
         return order
 
-    async def fetch_order_by_client_id(self, *, query: AsterClientOrderQuery) -> AsterOrderDetails:
-        response = await self.httpx_client.get(url="/fapi/v3/order", params=query.to_params(), auth=self.authentication)
-        response.raise_for_status()
-        order = AsterOrderDetails.model_validate_json(response.content, context=query)
-        logger.info("aster_order_fetched_by_client_id", symbol=order.symbol, order_id=order.order_id)
-        return order
-
-    async def cancel_order(self, *, body: AsterCancelOrderBody) -> AsterCanceledOrder:
-        response = await self.httpx_client.request(
-            method="DELETE", url="/fapi/v3/order", data=body.to_data(), auth=self.authentication
+    async def cancel_order(self, *, body: CancelOrderBody) -> CanceledOrder:
+        http_response = await self.httpx_client.request(
+            method="DELETE", url="/fapi/v3/order", data=body.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        response.raise_for_status()
-        order = AsterCanceledOrder.model_validate_json(response.content, context=body)
-        logger.info("aster_order_canceled", symbol=order.symbol, order_id=order.order_id)
-        return order
+        http_response.raise_for_status()
+        canceled_order = CanceledOrder.model_validate_json(http_response.content)
+        logger.info("order_canceled", symbol=body.symbol, order_id=body.order_id)
+        return canceled_order
 
-    async def place_order(self, *, body: AsterNewOrderBody) -> AsterPlacedOrder:
-        response = await self.httpx_client.post(url="/fapi/v3/order", data=body.to_data(), auth=self.authentication)
-        response.raise_for_status()
-        order = AsterPlacedOrder.model_validate_json(response.content, context=body)
-        logger.info("aster_order_placed", symbol=order.symbol, order_id=order.order_id, status=order.status)
-        return order
+    async def place_order(self, *, body: NewOrder) -> Order:
+        http_response = await self.httpx_client.post(
+            url="/fapi/v3/order", data=body.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        http_response.raise_for_status()
+        placed_order = Order.model_validate_json(http_response.content)
+        logger.info(
+            "order_placed", symbol=placed_order.symbol, order_id=placed_order.order_id, status=placed_order.status
+        )
+        return placed_order

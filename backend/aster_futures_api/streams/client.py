@@ -5,30 +5,27 @@ from datetime import UTC, datetime
 from ssl import SSLCertVerificationError
 from urllib.parse import quote
 
-from pydantic import ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 import structlog
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.client import process_exception
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK, WebSocketException
 
-from aster_futures_api.configuration import AsterStreamConfiguration
-from aster_futures_api.streams.enums import AsterStreamEventKind
+from aster_futures_api.streams.enums import StreamEventKind
 from aster_futures_api.streams.models import (
-    AsterBookTickerUpdate,
-    AsterKlineEvent,
-    AsterMarkBatch,
-    AsterMarkPriceUpdate,
-    AsterStreamEvent,
-    AsterStreamMessage,
+    KlineEvent,
+    MarketUpdate,
+    MarkPriceUpdate,
+    StreamEvent,
+    StreamMessage,
+    StreamSettings,
 )
 
 logger = structlog.get_logger(__name__)
 
 
-class AsterStreamClient:
-    def __init__(
-        self, *, configuration: AsterStreamConfiguration, on_event: Callable[[AsterStreamEvent], None] | None
-    ) -> None:
+class StreamClient:
+    def __init__(self, *, configuration: StreamSettings, on_event: Callable[[StreamEvent], None] | None) -> None:
         self.configuration = configuration
         self.on_event = on_event
         self.connections: set[ClientConnection] = set()
@@ -63,14 +60,19 @@ class AsterStreamClient:
             self.openings.discard(opening)
 
 
-class AsterSubscription:
+class Subscription:
     def __init__(
-        self, *, client: AsterStreamClient, channels: tuple[str, ...], label: str, idle_seconds: int | None
+        self,
+        *,
+        client: StreamClient,
+        channels: tuple[str, ...],
+        label: str,
+        idle_seconds: int | None = None,
     ) -> None:
         self.client = client
         self.configuration = client.configuration
         self.channels = channels
-        self.url = self.configuration.stream_url + quote("/".join(channels), safe="/!@")
+        self.url = str(self.configuration.stream_url) + quote("/".join(channels), safe="/!@")
         self.label = label
         self.idle_seconds = idle_seconds
         self.delay_seconds = self.configuration.reconnect_seconds
@@ -79,24 +81,22 @@ class AsterSubscription:
         self.next_warning = 0.0
         self.last_event_times: dict[str, int] = {}
 
-    def report_event(self, *, kind: AsterStreamEventKind, reason: str | None = None, dropped: int = 0) -> None:
+    def report_event(self, *, kind: StreamEventKind, reason: str | None = None, dropped: int = 0) -> None:
         if self.client.on_event is not None:
             self.client.on_event(
-                AsterStreamEvent(stream=self.label, channels=self.channels, kind=kind, reason=reason, dropped=dropped)
+                StreamEvent(stream=self.label, channels=self.channels, kind=kind, reason=reason, dropped=dropped)
             )
 
     def report_bad_message(self, *, reason: str, dropped: int = 1) -> None:
-        self.report_event(kind=AsterStreamEventKind.BAD_MESSAGE, reason=reason, dropped=dropped)
+        self.report_event(kind=StreamEventKind.BAD_MESSAGE, reason=reason, dropped=dropped)
         now = asyncio.get_running_loop().time()
         if now >= self.next_warning:
             logger.warning(
-                "aster_stream_bad_message", stream=self.label, channel=self.channels[0], reason=reason, dropped=dropped
+                "stream_bad_message", stream=self.label, channel=self.channels[0], reason=reason, dropped=dropped
             )
             self.next_warning = now + self.configuration.warning_interval_seconds
 
-    def rejection_reason(
-        self, update: AsterMarkPriceUpdate | AsterBookTickerUpdate | AsterKlineEvent, *, now_milliseconds: int
-    ) -> str | None:
+    def rejection_reason(self, update: MarketUpdate, *, now_milliseconds: int) -> str | None:
         age = abs(now_milliseconds - update.event_time_milliseconds)
         if self.idle_seconds is not None and age > self.idle_seconds * 1_000:
             return "stale"
@@ -104,25 +104,36 @@ class AsterSubscription:
             return "out_of_order"
         return None
 
-    def select_recent[Update: AsterMarkPriceUpdate | AsterBookTickerUpdate | AsterKlineEvent](
-        self, update: Update
-    ) -> Update | None:
+    def accept_update(self, update: MarketUpdate, *, channel: str) -> bool:
+        match update:
+            case MarkPriceUpdate() if channel != f"{update.symbol.lower()}@markPrice@1s":
+                self.report_bad_message(reason="unexpected_symbol")
+                return False
+            case KlineEvent() if (
+                update.symbol != update.kline.symbol
+                or channel != f"{update.symbol.lower()}@kline_{update.kline.interval}"
+            ):
+                self.report_bad_message(reason="unexpected_symbol")
+                return False
         now_milliseconds = round(datetime.now(UTC).timestamp() * 1_000)
         if reason := self.rejection_reason(update, now_milliseconds=now_milliseconds):
             self.report_bad_message(reason=reason)
-            return None
+            return False
         self.last_event_times[update.symbol] = update.event_time_milliseconds
-        return update
+        return True
 
-    def select_marks(self, updates: AsterMarkBatch) -> tuple[AsterMarkPriceUpdate, ...] | None:
+    def select_marks(self, data: object) -> tuple[MarkPriceUpdate, ...] | None:
+        updates = TypeAdapter(list[JsonValue]).validate_python(data)
         if not updates:
             self.report_bad_message(reason="empty")
             return None
         now_milliseconds = round(datetime.now(UTC).timestamp() * 1_000)
-        recent: dict[str, AsterMarkPriceUpdate] = {}
+        recent: dict[str, MarkPriceUpdate] = {}
         dropped = dict.fromkeys(("invalid", "stale", "duplicate", "out_of_order"), 0)
-        for update in updates:
-            if update is None:
+        for row in updates:
+            try:
+                update = MarkPriceUpdate.model_validate(row)
+            except ValidationError:
                 dropped["invalid"] += 1
                 continue
             if reason := self.rejection_reason(update, now_milliseconds=now_milliseconds):
@@ -140,9 +151,7 @@ class AsterSubscription:
                 self.report_bad_message(reason=reason, dropped=count)
         return tuple(recent.values()) if recent else None
 
-    async def stream_updates[Data, Value](
-        self, *, message_type: type[AsterStreamMessage[Data]], select: Callable[[Data], Value | None]
-    ) -> AsyncGenerator[Value]:
+    async def connections(self) -> AsyncGenerator[ClientConnection]:
         while not self.client.closed.is_set():
             try:
                 connection = await self.client.connect_channel(self.url)
@@ -159,11 +168,7 @@ class AsterSubscription:
                 self.reason = type(error).__name__
             else:
                 try:
-                    async with aclosing(
-                        self.read_updates(connection, message_type=message_type, select=select)
-                    ) as updates:
-                        async for update in updates:
-                            yield update
+                    yield connection
                 finally:
                     self.client.connections.discard(connection)
                     await connection.close()
@@ -172,9 +177,9 @@ class AsterSubscription:
 
     async def wait_to_reconnect(self) -> None:
         self.reconnecting = True
-        self.report_event(kind=AsterStreamEventKind.RECONNECTING, reason=self.reason)
+        self.report_event(kind=StreamEventKind.RECONNECTING, reason=self.reason)
         logger.warning(
-            "aster_stream_reconnecting",
+            "stream_reconnecting",
             stream=self.label,
             channel=self.channels[0],
             stream_count=len(self.channels),
@@ -188,69 +193,67 @@ class AsterSubscription:
             self.delay_seconds = min(self.delay_seconds * 2, self.configuration.maximum_reconnect_seconds)
 
     def report_connected(self) -> None:
-        kind = AsterStreamEventKind.RECOVERED if self.reconnecting else AsterStreamEventKind.CONNECTED
+        kind = StreamEventKind.RECOVERED if self.reconnecting else StreamEventKind.CONNECTED
         self.report_event(kind=kind)
         logger.info(
-            "aster_stream_recovered" if self.reconnecting else "aster_stream_connected",
+            "stream_recovered" if self.reconnecting else "stream_connected",
             stream=self.label,
             channel=self.channels[0],
             stream_count=len(self.channels),
         )
         self.delay_seconds = self.configuration.reconnect_seconds
 
-    @staticmethod
-    async def receive_message(connection: ClientConnection, *, deadline: float | None) -> bytes:
-        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
-            raise TimeoutError
-        async with asyncio.timeout_at(deadline):
-            return await connection.recv(decode=False)
-
-    async def read_updates[Data, Value](
-        self,
-        connection: ClientConnection,
-        *,
-        message_type: type[AsterStreamMessage[Data]],
-        select: Callable[[Data], Value | None],
-    ) -> AsyncGenerator[Value]:
-        first_message = True
+    async def receive_message(self, connection: ClientConnection, *, deadline: float | None) -> StreamMessage | None:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.idle_seconds if self.idle_seconds is not None else None
-        while not self.client.closed.is_set():
+        while deadline is None or loop.time() < deadline:
             try:
-                raw = await self.receive_message(connection, deadline=deadline)
+                async with asyncio.timeout_at(deadline):
+                    raw = await connection.recv(decode=False)
             except TimeoutError:
-                self.reason = "idle_timeout"
-                self.report_event(kind=AsterStreamEventKind.STALLED, reason=self.reason)
-                logger.warning(
-                    "aster_stream_stalled", stream=self.label, channel=self.channels[0], idle_seconds=self.idle_seconds
-                )
-                return
+                break
             except ConnectionClosedOK:
                 self.reason = "normal_close"
-                return
+                return None
             except (ConnectionClosed, OSError) as error:
                 self.reason = type(error).__name__
-                return
+                return None
             if self.client.closed.is_set():
-                return
-            if (payload := self.parse_message(raw, message_type=message_type, select=select)) is None:
+                return None
+            try:
+                message = StreamMessage.model_validate_json(raw)
+            except ValidationError:
+                self.report_bad_message(reason="invalid")
                 continue
-            if first_message:
-                self.report_connected()
-                first_message = False
-            yield payload
-            if self.idle_seconds is not None:
-                deadline = loop.time() + self.idle_seconds
-
-    def parse_message[Data, Value](
-        self, raw: bytes, *, message_type: type[AsterStreamMessage[Data]], select: Callable[[Data], Value | None]
-    ) -> Value | None:
-        try:
-            message = message_type.model_validate_json(raw)
-        except ValidationError:
-            self.report_bad_message(reason="invalid")
-            return None
-        if message.stream not in self.channels:
+            if message.stream in self.channels:
+                return message
             self.report_bad_message(reason="unexpected_stream")
-            return None
-        return select(message.data)
+        self.reason = "idle_timeout"
+        self.report_event(kind=StreamEventKind.STALLED, reason=self.reason)
+        logger.warning("stream_stalled", stream=self.label, channel=self.channels[0], idle_seconds=self.idle_seconds)
+        return None
+
+    async def stream_updates[Update](self, parse: Callable[[object], Update | None]) -> AsyncGenerator[Update]:
+        loop = asyncio.get_running_loop()
+        async with aclosing(self.connections()) as connections:
+            async for connection in connections:
+                first_message = True
+                deadline = loop.time() + self.idle_seconds if self.idle_seconds is not None else None
+                while message := await self.receive_message(connection, deadline=deadline):
+                    try:
+                        update = parse(message.data)
+                    except ValidationError:
+                        self.report_bad_message(reason="invalid")
+                        continue
+                    match update:
+                        case None:
+                            continue
+                        case MarketUpdate() if not self.accept_update(update, channel=message.stream):
+                            continue
+                    if first_message:
+                        self.report_connected()
+                        first_message = False
+                    yield update
+                    if self.client.closed.is_set():
+                        return
+                    if self.idle_seconds is not None:
+                        deadline = loop.time() + self.idle_seconds

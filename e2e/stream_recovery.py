@@ -3,10 +3,10 @@ from collections import Counter
 from contextlib import aclosing
 from datetime import UTC, datetime
 
-from aster_futures_api.configuration import AsterStreamConfiguration
-from aster_futures_api.streams.enums import AsterStreamEventKind
-from aster_futures_api.streams.models import AsterStreamEvent
-from aster_futures_api.streams.service import AsterStreamsAPI
+from aster_futures_api.streams.enums import StreamEventKind
+from aster_futures_api.streams.models import StreamEvent, StreamSettings
+from aster_futures_api.streams.service import StreamsAPI
+from pydantic import WebsocketUrl
 import structlog
 import uvloop
 from websockets.asyncio.server import ServerConnection, serve
@@ -25,7 +25,7 @@ def mark_message(event_milliseconds: int) -> str:
 
 async def exercise_recovery() -> None:
     connections = 0
-    events: list[AsterStreamEvent] = []
+    events: list[StreamEvent] = []
     closed = asyncio.Event()
 
     async def send_marks(connection: ServerConnection) -> None:
@@ -57,7 +57,7 @@ async def exercise_recovery() -> None:
         url = f"ws://127.0.0.1:{port}/stream?streams="
         async with (
             aclosing(
-                AsterStreamsAPI(configuration=AsterStreamConfiguration(stream_url=url), on_event=events.append)
+                StreamsAPI(configuration=StreamSettings(stream_url=WebsocketUrl(url)), on_event=events.append)
             ) as streams,
             aclosing(streams.stream_mark_prices()) as marks,
         ):
@@ -70,14 +70,11 @@ async def exercise_recovery() -> None:
     verify_events(events, connections=connections)
 
 
-def verify_events(events: list[AsterStreamEvent], *, connections: int) -> None:
+def verify_events(events: list[StreamEvent], *, connections: int) -> None:
     counts = Counter(event.kind for event in events)
-    if (
-        counts[AsterStreamEventKind.RECOVERED] != RECOVERY_COUNT
-        or counts[AsterStreamEventKind.RECONNECTING] != RECOVERY_COUNT
-    ):
+    if counts[StreamEventKind.RECOVERED] != RECOVERY_COUNT or counts[StreamEventKind.RECONNECTING] != RECOVERY_COUNT:
         raise RuntimeError("Expected recovery after each connection failure")
-    if counts[AsterStreamEventKind.STALLED] != STALL_COUNT or not counts[AsterStreamEventKind.BAD_MESSAGE]:
+    if counts[StreamEventKind.STALLED] != STALL_COUNT or not counts[StreamEventKind.BAD_MESSAGE]:
         raise RuntimeError("Missing stall or invalid message reports")
     log.info("stream_recovery_verified", connections=connections, counts=dict(counts))
 

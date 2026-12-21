@@ -1,108 +1,49 @@
 from decimal import Decimal
 from typing import Annotated, Self
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictInt,
-    StringConstraints,
-    TypeAdapter,
-    ValidationInfo,
-    model_validator,
-)
-from pydantic.alias_generators import to_camel
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, alias_generators, model_validator
 
-type AsterPositiveAmount = Annotated[Decimal, Field(gt=0)]
-type AsterNonNegativeAmount = Annotated[Decimal, Field(ge=0)]
-type AsterTimestampMilliseconds = Annotated[StrictInt, Field(gt=0)]
-type AsterSymbol = Annotated[
-    str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[\w-]*[^\W_][\w-]*$")
-]
+type Symbol = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[\w-]*[^\W_][\w-]*$")]
 
 
-def normalize_symbol(symbol: str) -> str:
-    return TypeAdapter(AsterSymbol).validate_python(symbol)
+class AsterModel(BaseModel):
+    model_config = ConfigDict(alias_generator=alias_generators.to_camel, validate_by_name=True, extra="allow")
 
 
-class AsterQuery(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, frozen=True, extra="forbid")
-
-    def to_params(self) -> dict[str, str | int]:
-        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
-
-    def __structlog__(self) -> dict[str, str | int]:
-        return self.to_params()
+class SymbolQuery(AsterModel, extra="forbid", strict=True):
+    symbol: Symbol
 
 
-class AsterSymbolQuery(AsterQuery):
-    symbol: AsterSymbol
+class OptionalSymbolQuery(AsterModel, extra="forbid"):
+    symbol: Symbol | None = None
 
 
-class AsterBody(BaseModel):
-    model_config = ConfigDict(
-        alias_generator=to_camel,
-        validate_by_name=True,
-        extra="forbid",
-        frozen=True,
-        allow_inf_nan=False,
-        hide_input_in_errors=True,
-    )
-
-    def to_data(self) -> dict[str, str | int]:
-        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
-
-    def __structlog__(self) -> dict[str, str | int]:
-        return self.to_data()
-
-
-class AsterResponse(BaseModel):
-    model_config = ConfigDict(
-        alias_generator=to_camel,
-        validate_by_name=True,
-        extra="allow",
-        frozen=True,
-        allow_inf_nan=False,
-        hide_input_in_errors=True,
-    )
+class Kline(AsterModel, frozen=True):
+    open_time_milliseconds: StrictInt = Field(validation_alias="t", gt=0)
+    open: Decimal = Field(validation_alias="o", gt=0)
+    high: Decimal = Field(validation_alias="h", gt=0)
+    low: Decimal = Field(validation_alias="l", gt=0)
+    close: Decimal = Field(validation_alias="c", gt=0)
+    volume: Decimal = Field(validation_alias="v", ge=0)
+    close_time_milliseconds: StrictInt = Field(validation_alias="T", gt=0)
+    quote_volume: Decimal = Field(validation_alias="q", ge=0)
+    trade_count: StrictInt = Field(validation_alias="n", ge=0)
+    taker_buy_volume: Decimal = Field(validation_alias="V", ge=0)
+    taker_buy_quote_volume: Decimal = Field(validation_alias="Q", ge=0)
 
     @model_validator(mode="before")
     @classmethod
-    def validate_exchange_code(cls, value: object) -> object:
+    def read_candle(cls, value: object) -> object:
         match value:
-            case {"code": code} if code not in (200, "200"):
-                raise ValueError("Aster returned an error in the response body")
+            case [*fields, str()]:
+                return dict(zip(cls.model_fields, fields, strict=True))
             case _:
                 return value
 
-
-class AsterSymbolResponse(AsterResponse):
-    symbol: AsterSymbol
-
     @model_validator(mode="after")
-    def validate_symbol(self, info: ValidationInfo) -> Self:
-        if info.context is not None and self.symbol != info.context.symbol:
-            raise ValueError("The response belongs to another symbol")
-        return self
-
-
-class AsterKline(AsterResponse):
-    open_time_milliseconds: AsterTimestampMilliseconds = Field(alias="t")
-    close_time_milliseconds: AsterTimestampMilliseconds = Field(alias="T")
-    open: AsterPositiveAmount = Field(alias="o")
-    high: AsterPositiveAmount = Field(alias="h")
-    low: AsterPositiveAmount = Field(alias="l")
-    close: AsterPositiveAmount = Field(alias="c")
-    volume: AsterNonNegativeAmount = Field(alias="v")
-    quote_volume: AsterNonNegativeAmount = Field(alias="q")
-    trade_count: StrictInt = Field(alias="n", ge=0)
-    taker_buy_volume: AsterNonNegativeAmount = Field(alias="V")
-    taker_buy_quote_volume: AsterNonNegativeAmount = Field(alias="Q")
-
-    @model_validator(mode="after")
-    def validate_bar(self) -> Self:
+    def validate_bounds(self) -> Self:
         if self.close_time_milliseconds < self.open_time_milliseconds:
-            raise ValueError("Kline closes before it opens")
-        if self.low > min(self.open, self.close) or self.high < max(self.open, self.close):
-            raise ValueError("Kline prices fall outside the high and low")
+            raise ValueError("The candle closes before it opens")
+        if not (self.low <= self.open <= self.high and self.low <= self.close <= self.high):
+            raise ValueError("The candle open and close must be within its low and high")
         return self

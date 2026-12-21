@@ -1,123 +1,94 @@
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Literal
 
 from pydantic import (
-    BeforeValidator,
+    BaseModel,
     ConfigDict,
     Field,
-    NonNegativeInt,
+    PositiveInt,
     StrictBool,
     StrictInt,
-    ValidationError,
+    WebsocketUrl,
     field_validator,
-    model_validator,
 )
 
-from aster_futures_api.enums import AsterKlineInterval, AsterOrderSide, AsterOrderStatus, AsterOrderType
-from aster_futures_api.models import (
-    AsterKline,
-    AsterNonNegativeAmount,
-    AsterPositiveAmount,
-    AsterResponse,
-    AsterSymbol,
-    AsterTimestampMilliseconds,
-)
-from aster_futures_api.streams.enums import AsterStreamEventKind
+from aster_futures_api.enums import KlineInterval, OrderSide, OrderStatus, OrderType
+from aster_futures_api.models import AsterModel, Kline, Symbol
+from aster_futures_api.streams.enums import StreamEventKind
 
 
-class AsterStreamEvent(AsterResponse):
+class StreamSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    stream_url: WebsocketUrl = WebsocketUrl("wss://fstream.asterdex.com/stream?streams=")
+    ping_interval_seconds: PositiveInt = 15
+    open_timeout_seconds: PositiveInt = 30
+    mark_timeout_seconds: PositiveInt = 5
+    book_timeout_seconds: PositiveInt = 15
+    kline_timeout_seconds: PositiveInt = 120
+    reconnect_seconds: PositiveInt = 3
+    maximum_reconnect_seconds: PositiveInt = 30
+    warning_interval_seconds: PositiveInt = 600
+
+
+class StreamEvent(BaseModel):
     stream: str
     channels: tuple[str, ...]
-    kind: AsterStreamEventKind
+    kind: StreamEventKind
     reason: str | None = None
-    dropped: NonNegativeInt = 0
+    dropped: int = 0
 
 
-class AsterStreamUpdate(AsterResponse):
-    model_config = ConfigDict(str_min_length=1)
-    event_time_milliseconds: AsterTimestampMilliseconds = Field(alias="E")
+class MarketUpdate(AsterModel, frozen=True):
+    event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
+    symbol: Symbol = Field(validation_alias="s")
 
 
-class AsterMarkPriceUpdate(AsterStreamUpdate):
-    symbol: AsterSymbol = Field(alias="s")
-    mark_price: AsterPositiveAmount = Field(alias="p")
-    index_price: AsterNonNegativeAmount = Field(alias="i")
-    funding_rate: Decimal | None = Field(default=None, alias="r")
-    next_funding_time_milliseconds: StrictInt | None = Field(default=None, alias="T", ge=0)
+class MarkPriceUpdate(MarketUpdate):
+    mark_price: Decimal = Field(validation_alias="p", gt=0)
+    index_price: Decimal = Field(validation_alias="i", ge=0)
+    funding_rate: Decimal | None = Field(None, validation_alias="r")
+    next_funding_time_milliseconds: StrictInt | None = Field(None, validation_alias="T", ge=0)
 
     @field_validator("funding_rate", mode="before")
     @classmethod
-    def parse_funding_rate(cls, value: object) -> object:
+    def read_funding_rate(cls, value: object) -> object:
         return None if value == "" else value
 
 
-class AsterLiquidationOrder(AsterResponse):
-    symbol: AsterSymbol = Field(alias="s")
-    side: AsterOrderSide = Field(alias="S")
-    order_type: AsterOrderType = Field(alias="o")
-    price: AsterNonNegativeAmount = Field(alias="p")
-    average_price: AsterNonNegativeAmount = Field(alias="ap")
-    quantity: AsterPositiveAmount = Field(alias="q")
-    filled_quantity: AsterNonNegativeAmount = Field(alias="z")
-    status: AsterOrderStatus = Field(alias="X")
-    trade_time_milliseconds: AsterTimestampMilliseconds = Field(alias="T")
+class LiquidationOrder(AsterModel):
+    symbol: Symbol = Field(validation_alias="s")
+    side: OrderSide = Field(validation_alias="S")
+    order_type: OrderType = Field(validation_alias="o")
+    price: Decimal = Field(validation_alias="p", ge=0)
+    average_price: Decimal = Field(validation_alias="ap", ge=0)
+    quantity: Decimal = Field(validation_alias="q", gt=0)
+    filled_quantity: Decimal = Field(validation_alias="z", ge=0)
+    status: OrderStatus = Field(validation_alias="X")
+    trade_time_milliseconds: StrictInt = Field(validation_alias="T", gt=0)
 
 
-class AsterLiquidationEvent(AsterStreamUpdate):
-    order: AsterLiquidationOrder = Field(alias="o")
+class LiquidationEvent(AsterModel):
+    event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
+    order: LiquidationOrder = Field(validation_alias="o")
 
 
-class AsterStreamKline(AsterKline):
-    symbol: AsterSymbol = Field(alias="s")
-    interval: Literal[AsterKlineInterval.MINUTE] = Field(alias="i")
-    is_closed: StrictBool = Field(alias="x")
+class StreamKline(Kline):
+    symbol: Symbol = Field(validation_alias="s")
+    interval: Literal[KlineInterval.MINUTE] = Field(validation_alias="i")
+    is_closed: StrictBool = Field(validation_alias="x")
 
 
-class AsterKlineEvent(AsterStreamUpdate):
-    symbol: AsterSymbol = Field(alias="s")
-    kline: AsterStreamKline = Field(alias="k")
-
-    @model_validator(mode="after")
-    def validate_symbol(self) -> Self:
-        if self.symbol != self.kline.symbol:
-            raise ValueError("Kline symbols disagree")
-        return self
+class KlineEvent(MarketUpdate):
+    kline: StreamKline = Field(validation_alias="k")
 
 
-class AsterBookTickerUpdate(AsterStreamUpdate):
-    symbol: AsterSymbol = Field(alias="s")
-    bid_price: AsterNonNegativeAmount = Field(alias="b")
-    bid_quantity: AsterNonNegativeAmount = Field(alias="B")
-    ask_price: AsterNonNegativeAmount = Field(alias="a")
-    ask_quantity: AsterNonNegativeAmount = Field(alias="A")
+class BookTickerUpdate(MarketUpdate):
+    bid_price: Decimal = Field(validation_alias="b", ge=0)
+    bid_quantity: Decimal = Field(validation_alias="B", ge=0)
+    ask_price: Decimal = Field(validation_alias="a", ge=0)
+    ask_quantity: Decimal = Field(validation_alias="A", ge=0)
 
 
-class AsterStreamMessage[Payload](AsterResponse):
+class StreamMessage(BaseModel):
     stream: str
-    data: Payload
-
-
-class AsterMarkMessage(AsterStreamMessage[AsterMarkPriceUpdate]):
-    @model_validator(mode="after")
-    def validate_channel(self) -> Self:
-        if self.stream != f"{self.data.symbol.lower()}@markPrice@1s":
-            raise ValueError("Mark symbol does not match the channel")
-        return self
-
-
-class AsterKlineMessage(AsterStreamMessage[AsterKlineEvent]):
-    @model_validator(mode="after")
-    def validate_channel(self) -> Self:
-        if self.stream != f"{self.data.symbol.lower()}@kline_{self.data.kline.interval}":
-            raise ValueError("Kline does not match the channel")
-        return self
-
-
-def parse_mark(value: object) -> AsterMarkPriceUpdate | None:
-    try:
-        return AsterMarkPriceUpdate.model_validate(value)
-    except ValidationError:
-        return None
-
-
-type AsterMarkBatch = tuple[Annotated[AsterMarkPriceUpdate | None, BeforeValidator(parse_mark)], ...]
+    data: object
