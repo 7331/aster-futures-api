@@ -1,27 +1,52 @@
-from typing import Final
+from typing import Annotated, Self
 
-ASTER_FUTURES_URL: Final = "https://fapi.asterdex.com"
-ASTER_STREAM_URL: Final = "wss://fstream.asterdex.com/stream?streams="
-PUBLIC_READ_ATTEMPTS: Final = 3
-STREAM_PING_SECONDS: Final = 15
-STREAM_OPEN_TIMEOUT_SECONDS: Final = 30
-STREAM_RECONNECT_SECONDS: Final = 3
-STREAM_MAXIMUM_RECONNECT_SECONDS: Final = 30
-MARK_TIMEOUT_SECONDS: Final = 5
-BOOK_TIMEOUT_SECONDS: Final = 15
-KLINE_TIMEOUT_SECONDS: Final = 120
-BAD_MESSAGE_REPORT_SECONDS: Final = 600
-DEFAULT_TIMEOUT_SECONDS: Final = 15.0
-ORDER_NONCE_WINDOW_MILLISECONDS: Final = 10_000
-ORDER_VISIBILITY_MARGIN_MILLISECONDS: Final = 3_000
-ORDER_RESOLUTION_SECONDS: Final = 90.0
-ORDER_QUERY_PAUSE_SECONDS: Final = 2.0
-MARKET_SETTLEMENT_SECONDS: Final = 20.0
-LISTING_LIFETIME_SECONDS: Final = 600.0
-BRACKET_LIFETIME_SECONDS: Final = 600.0
-COMMISSION_LIFETIME_SECONDS: Final = 86_400.0
-COMMISSION_CACHE_SIZE: Final = 1_024
-DEFAULT_BACKOFF_SECONDS: Final = 60.0
-MINIMUM_BAN_SECONDS: Final = 120.0
-MAXIMUM_BAN_SECONDS: Final = 3 * 24 * 60 * 60.0
-WEIGHT_LIFETIME_SECONDS: Final = 60.0
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, WebsocketUrl, field_validator, model_validator
+
+type AsterWalletAddress = Annotated[str, Field(pattern=r"^0x[0-9a-fA-F]{40}$")]
+
+
+class AsterCredentials(BaseModel):
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True, extra="forbid")
+
+    user_address: AsterWalletAddress
+    agent_address: AsterWalletAddress | None = None
+    private_key: SecretStr = Field(repr=False, exclude=True)
+
+
+class AsterAPIConfiguration(BaseModel):
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True, allow_inf_nan=False, extra="forbid")
+
+    base_url: str = "https://fapi.asterdex.com"
+    timeout_seconds: float = Field(default=15, gt=0)
+    credentials: AsterCredentials | None = None
+
+    @model_validator(mode="after")
+    def validate_origin(self) -> Self:
+        url = HttpUrl(self.base_url)
+        if url.username or url.password or url.path != "/" or url.query or url.fragment or not url.port:
+            raise ValueError("Expected an HTTP origin without credentials or a path")
+        if self.credentials and url.scheme != "https":
+            raise ValueError("Signed requests require HTTPS")
+        return self
+
+
+class AsterStreamConfiguration(BaseModel):
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True, extra="forbid")
+
+    stream_url: str = "wss://fstream.asterdex.com/stream?streams="
+    ping_interval_seconds: int = Field(default=15, gt=0)
+    open_timeout_seconds: int = Field(default=30, gt=0)
+    mark_timeout_seconds: int = Field(default=5, gt=0)
+    book_timeout_seconds: int = Field(default=15, gt=0)
+    kline_timeout_seconds: int = Field(default=120, gt=0)
+    reconnect_seconds: int = Field(default=3, gt=0)
+    maximum_reconnect_seconds: int = Field(default=30, gt=0)
+    warning_interval_seconds: int = Field(default=600, gt=0)
+
+    @field_validator("stream_url")
+    @classmethod
+    def validate_stream_url(cls, value: str) -> str:
+        url = WebsocketUrl(value)
+        if url.username or url.password or not url.port or url.fragment or url.query != "streams=":
+            raise ValueError("Expected a WebSocket URL ending in ?streams= without credentials")
+        return str(url)

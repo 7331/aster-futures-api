@@ -1,125 +1,101 @@
-from collections.abc import AsyncGenerator
-from contextlib import aclosing
+import httpx
+from pydantic import TypeAdapter
+import structlog
 
-from aster_futures_api.configuration import LISTING_LIFETIME_SECONDS
-from aster_futures_api.infrastructure.aster_api.schemas import (
-    AsterInputError,
-    KlineInterval,
-    normalize_symbol,
+from aster_futures_api.market.models import (
+    AsterAggregateTrade,
+    AsterAggregateTradesQuery,
+    AsterBookTicker,
+    AsterDepthQuery,
+    AsterExchangeInformation,
+    AsterFundingRate,
+    AsterFundingRatesQuery,
+    AsterKlinesQuery,
+    AsterMarketKline,
+    AsterMarkPriceIndex,
+    AsterMarkPriceKlinesQuery,
+    AsterOrderBookDepth,
+    AsterServerTime,
+    AsterTickerPrice,
 )
-from aster_futures_api.infrastructure.aster_api.snapshot import Snapshot
-from aster_futures_api.infrastructure.aster_market.client import MarketClient
-from aster_futures_api.infrastructure.aster_market.schemas import (
-    AggregateTrade,
-    BookTicker,
-    ExchangeInformation,
-    FundingRate,
-    Kline,
-    MarkPriceIndex,
-    OrderBookDepth,
-    SymbolInformation,
-    SymbolRules,
-    TickerPrice,
-)
-from aster_futures_api.infrastructure.aster_streams.client import AsterStreams
-from aster_futures_api.infrastructure.aster_streams.schemas import MarkPriceUpdate
+from aster_futures_api.models import AsterKline, AsterSymbolQuery
+
+logger = structlog.get_logger(__name__)
 
 
-class MarketService:
-    def __init__(self, *, client: MarketClient, streams: AsterStreams) -> None:
-        self.client = client
-        self.limits = client.transport.limits
-        self.streams = streams
-        self.listings = Snapshot(load=client.load_exchange_information, lifetime_seconds=LISTING_LIFETIME_SECONDS)
+class AsterMarketAPI:
+    def __init__(self, *, httpx_client: httpx.AsyncClient) -> None:
+        self.httpx_client = httpx_client
 
-    async def get_server_time_milliseconds(self) -> int:
-        return await self.client.get_server_time_milliseconds()
+    async def fetch_server_time(self) -> AsterServerTime:
+        response = await self.httpx_client.get(url="/fapi/v3/time", auth=None)
+        response.raise_for_status()
+        clock = AsterServerTime.model_validate_json(response.content)
+        logger.info("aster_server_time_fetched")
+        return clock
 
-    async def get_exchange_information(self) -> ExchangeInformation:
-        return await self.listings.get_value()
+    async def fetch_exchange_information(self) -> AsterExchangeInformation:
+        response = await self.httpx_client.get(url="/fapi/v3/exchangeInfo", auth=None)
+        response.raise_for_status()
+        listings = AsterExchangeInformation.model_validate_json(response.content)
+        logger.info("aster_exchange_information_fetched", symbols=len(listings.symbols))
+        return listings
 
-    async def refresh_exchange_information(self) -> ExchangeInformation:
-        self.listings.invalidate()
-        return await self.get_exchange_information()
+    async def fetch_price(self, *, symbol: str) -> AsterTickerPrice:
+        query = AsterSymbolQuery(symbol=symbol)
+        response = await self.httpx_client.get(url="/fapi/v3/ticker/price", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        price = AsterTickerPrice.model_validate_json(response.content, context=query)
+        logger.info("aster_price_fetched", symbol=price.symbol)
+        return price
 
-    async def get_symbol(self, symbol: str) -> SymbolInformation:
-        symbol = normalize_symbol(symbol)
-        directory = await self.get_exchange_information()
-        for item in directory.symbols:
-            if item.symbol == symbol:
-                return item
-        raise AsterInputError("The symbol is missing from Aster's futures listings")
+    async def fetch_mark(self, *, symbol: str) -> AsterMarkPriceIndex:
+        query = AsterSymbolQuery(symbol=symbol)
+        response = await self.httpx_client.get(url="/fapi/v3/premiumIndex", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        mark = AsterMarkPriceIndex.model_validate_json(response.content, context=query)
+        logger.info("aster_mark_fetched", symbol=mark.symbol)
+        return mark
 
-    async def get_symbol_rules(self, symbol: str) -> SymbolRules:
-        return (await self.get_symbol(symbol)).rules
+    async def fetch_book(self, *, symbol: str) -> AsterBookTicker:
+        query = AsterSymbolQuery(symbol=symbol)
+        response = await self.httpx_client.get(url="/fapi/v3/ticker/bookTicker", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        book = AsterBookTicker.model_validate_json(response.content, context=query)
+        logger.info("aster_book_fetched", symbol=book.symbol)
+        return book
 
-    async def get_price(self, symbol: str) -> TickerPrice:
-        return await self.client.get_price(normalize_symbol(symbol))
+    async def fetch_order_book_depth(self, *, query: AsterDepthQuery) -> AsterOrderBookDepth:
+        response = await self.httpx_client.get(url="/fapi/v3/depth", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        depth = AsterOrderBookDepth.model_validate_json(response.content)
+        logger.info("aster_depth_fetched", query=query, bids=len(depth.bids), asks=len(depth.asks))
+        return depth
 
-    async def get_mark(self, symbol: str) -> MarkPriceIndex:
-        return await self.client.get_mark(normalize_symbol(symbol))
+    async def fetch_aggregate_trades(self, *, query: AsterAggregateTradesQuery) -> list[AsterAggregateTrade]:
+        response = await self.httpx_client.get(url="/fapi/v3/aggTrades", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        trades = TypeAdapter(list[AsterAggregateTrade]).validate_json(response.content)
+        logger.info("aster_aggregate_trades_fetched", query=query, count=len(trades))
+        return trades
 
-    async def get_book(self, symbol: str) -> BookTicker:
-        return await self.client.get_book(normalize_symbol(symbol))
+    async def fetch_funding_rates(self, *, query: AsterFundingRatesQuery) -> list[AsterFundingRate]:
+        response = await self.httpx_client.get(url="/fapi/v3/fundingRate", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        rates = TypeAdapter(list[AsterFundingRate]).validate_json(response.content, context=query)
+        logger.info("aster_funding_rates_fetched", query=query, count=len(rates))
+        return rates
 
-    @staticmethod
-    def check_range(limit: int, *, start_time_milliseconds: int = 0, end_time_milliseconds: int | None = None) -> None:
-        if limit <= 0 or start_time_milliseconds < 0:
-            raise AsterInputError("Expected a positive limit and a nonnegative start time")
-        if end_time_milliseconds is not None and end_time_milliseconds < start_time_milliseconds:
-            raise AsterInputError("Expected a nonnegative, ordered time range")
+    async def fetch_klines(self, *, query: AsterKlinesQuery) -> list[AsterKline]:
+        response = await self.httpx_client.get(url="/fapi/v3/klines", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        candles = TypeAdapter(list[AsterMarketKline]).validate_json(response.content)
+        logger.info("aster_klines_fetched", query=query, count=len(candles))
+        return candles
 
-    async def get_order_book_depth(self, symbol: str, *, limit: int) -> OrderBookDepth:
-        self.check_range(limit)
-        return await self.client.get_order_book_depth(normalize_symbol(symbol), limit=limit)
-
-    async def list_aggregate_trades(
-        self, symbol: str, *, start_time_milliseconds: int, end_time_milliseconds: int, limit: int
-    ) -> list[AggregateTrade]:
-        self.check_range(
-            limit, start_time_milliseconds=start_time_milliseconds, end_time_milliseconds=end_time_milliseconds
-        )
-        return await self.client.list_aggregate_trades(
-            normalize_symbol(symbol),
-            start_time_milliseconds=start_time_milliseconds,
-            end_time_milliseconds=end_time_milliseconds,
-            limit=limit,
-        )
-
-    async def list_aggregate_trades_from_id(
-        self, symbol: str, *, aggregate_id: int, limit: int
-    ) -> list[AggregateTrade]:
-        self.check_range(limit)
-        if aggregate_id < 0:
-            raise AsterInputError("Expected a nonnegative aggregate trade ID")
-        return await self.client.list_aggregate_trades_from_id(
-            normalize_symbol(symbol), aggregate_id=aggregate_id, limit=limit
-        )
-
-    async def list_funding_rates(self, symbol: str, *, start_time_milliseconds: int, limit: int) -> list[FundingRate]:
-        self.check_range(limit, start_time_milliseconds=start_time_milliseconds)
-        return await self.client.list_funding_rates(
-            normalize_symbol(symbol), start_time_milliseconds=start_time_milliseconds, limit=limit
-        )
-
-    async def list_klines(
-        self, symbol: str, *, interval: KlineInterval, end_time_milliseconds: int, limit: int
-    ) -> list[Kline]:
-        self.check_range(limit, end_time_milliseconds=end_time_milliseconds)
-        return await self.client.list_klines(
-            normalize_symbol(symbol), interval=interval, end_time_milliseconds=end_time_milliseconds, limit=limit
-        )
-
-    async def list_mark_price_klines(
-        self, symbol: str, *, interval: KlineInterval, start_time_milliseconds: int, limit: int
-    ) -> list[Kline]:
-        self.check_range(limit, start_time_milliseconds=start_time_milliseconds)
-        return await self.client.list_mark_price_klines(
-            normalize_symbol(symbol), interval=interval, start_time_milliseconds=start_time_milliseconds, limit=limit
-        )
-
-    async def stream_mark_price(self, symbol: str) -> AsyncGenerator[MarkPriceUpdate]:
-        contract = await self.get_mark(symbol)
-        async with aclosing(self.streams.stream_mark_price(contract.symbol)) as updates:
-            async for update in updates:
-                yield update
+    async def fetch_mark_price_klines(self, *, query: AsterMarkPriceKlinesQuery) -> list[AsterKline]:
+        response = await self.httpx_client.get(url="/fapi/v3/markPriceKlines", params=query.to_params(), auth=None)
+        response.raise_for_status()
+        candles = TypeAdapter(list[AsterMarketKline]).validate_json(response.content)
+        logger.info("aster_mark_price_klines_fetched", query=query, count=len(candles))
+        return candles

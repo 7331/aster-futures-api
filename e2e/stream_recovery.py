@@ -1,9 +1,12 @@
 import asyncio
 from collections import Counter
 from contextlib import aclosing
-import time
+from datetime import UTC, datetime
 
-from aster_futures_api import StreamEvent, StreamEventKind, open_aster
+from aster_futures_api.configuration import AsterStreamConfiguration
+from aster_futures_api.streams.enums import AsterStreamEventKind
+from aster_futures_api.streams.models import AsterStreamEvent
+from aster_futures_api.streams.service import AsterStreamsAPI
 import structlog
 import uvloop
 from websockets.asyncio.server import ServerConnection, serve
@@ -22,7 +25,7 @@ def mark_message(event_milliseconds: int) -> str:
 
 async def exercise_recovery() -> None:
     connections = 0
-    events: list[StreamEvent] = []
+    events: list[AsterStreamEvent] = []
     closed = asyncio.Event()
 
     async def send_marks(connection: ServerConnection) -> None:
@@ -30,7 +33,7 @@ async def exercise_recovery() -> None:
         connections += 1
         if connection.request is None or connection.request.path != "/stream?streams=!markPrice@arr@1s":
             raise RuntimeError("The client subscribed to the wrong channel")
-        await connection.send(mark_message(time.time_ns() // 1_000_000))
+        await connection.send(mark_message(round(datetime.now(UTC).timestamp() * 1_000)))
         match connections:
             case 1:
                 await connection.close()
@@ -53,8 +56,10 @@ async def exercise_recovery() -> None:
         port = server.sockets[0].getsockname()[1]
         url = f"ws://127.0.0.1:{port}/stream?streams="
         async with (
-            open_aster(stream_url=url, on_stream_event=events.append) as service,
-            aclosing(service.streams.stream_mark_prices()) as marks,
+            aclosing(
+                AsterStreamsAPI(configuration=AsterStreamConfiguration(stream_url=url), on_event=events.append)
+            ) as streams,
+            aclosing(streams.stream_mark_prices()) as marks,
         ):
             for expected_connection in range(1, RECOVERY_COUNT + 2):
                 mark = await anext(marks)
@@ -65,11 +70,14 @@ async def exercise_recovery() -> None:
     verify_events(events, connections=connections)
 
 
-def verify_events(events: list[StreamEvent], *, connections: int) -> None:
+def verify_events(events: list[AsterStreamEvent], *, connections: int) -> None:
     counts = Counter(event.kind for event in events)
-    if counts[StreamEventKind.RECOVERED] != RECOVERY_COUNT or counts[StreamEventKind.RECONNECTING] != RECOVERY_COUNT:
+    if (
+        counts[AsterStreamEventKind.RECOVERED] != RECOVERY_COUNT
+        or counts[AsterStreamEventKind.RECONNECTING] != RECOVERY_COUNT
+    ):
         raise RuntimeError("Expected recovery after each connection failure")
-    if counts[StreamEventKind.STALLED] != STALL_COUNT or not counts[StreamEventKind.BAD_MESSAGE]:
+    if counts[AsterStreamEventKind.STALLED] != STALL_COUNT or not counts[AsterStreamEventKind.BAD_MESSAGE]:
         raise RuntimeError("Missing stall or invalid message reports")
     log.info("stream_recovery_verified", connections=connections, counts=dict(counts))
 
