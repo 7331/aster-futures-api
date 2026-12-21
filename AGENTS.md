@@ -1,9 +1,9 @@
 # Aster Futures API
 
-This is a Python client library and optional public CLI. Keep recording, database access, strategy rules, wallet files and trading decisions in the consuming applications. Keep CLI and wallet dependencies optional.
+Use Python 3.15 or later. Read [the design guide](BACKEND-API.md) before changing an interface. This is a library with an optional public CLI. Keep recording, database access, strategy rules, wallet files and trading decisions in consuming applications. Keep CLI and wallet dependencies optional.
 
-Use the public imports in `aster_futures_api`. The CLI calls the service. The service uses the HTTP and WebSocket clients. Keep the exception types, enums and wire models in `schemas.py`. Applications configure structlog.
+Applications import from `aster_futures_api`. Commands call services. Services use the REST and WebSocket clients. Keep exceptions, enums and wire models in the owning package's `schemas.py`. Applications configure structlog.
 
-Automatic REST retries apply only to public reads. Preserve the client order ID lookup after an ambiguous submission. Keep credentials and signed request parameters out of logs. Run checks without account access or real orders.
+Automatic REST retries apply only to transient public reads. Preserve the client order ID lookup after an ambiguous submission. A failed lookup must leave the order unresolved. Keep credentials and signed request parameters out of logs. Run checks without account access or real orders.
 
-From `backend/`, run `uv run --locked ruff check .`, `uv run --locked ruff format --check .`, `uv run --locked ty check .`, `uv run --locked deptry .` and `uv run --locked lint-imports`. The manual checks in the README use public market data or a local server.
+Run `uvx --from prek==0.6.2 prek run --stage pre-push --all-files` from the repository root. This includes locked dependency sync, Ruff, ty, rule fixtures, design and import checks, Deptry, offline order tests and loopback recovery. The optional live check in [the README](README.md) reads only public market data.

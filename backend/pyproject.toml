@@ -1,6 +1,6 @@
 [project]
 name = "aster-futures-api"
-version = "0.2.0"
+version = "0.3.0"
 description = "Async Aster Futures V3 quotes, market streams and signed trading"
 requires-python = ">=3.15"
 dependencies = [
@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cli = ["typer>=0.27.3"]
+cli = ["typer>=0.27.3", "uvloop>=0.23.0"]
 signing = ["eth-account>=0.14.0"]
 
 [project.scripts]
@@ -22,7 +22,7 @@ aster = "aster_futures_api.__main__:main"
 dev = [
     "aster-futures-api[cli,signing]",
     "ruff>=0.17.3",
-    "ty>=0.0.84",
+    "ty==1.3.0",
     "import-linter>=2.17",
     "deptry>=0.25.1",
 ]
@@ -32,6 +32,7 @@ requires = ["uv_build>=0.12.19,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv]
+prerelease = "explicit"
 exclude-newer = "7 days"
 
 [tool.uv.build-backend]
@@ -53,10 +54,34 @@ max-args = 8
 force-sort-within-sections = true
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"typing.Any".msg = "Use a real type, or parse the value at the boundary."
-"typing.cast".msg = "Fix the type, or parse the value at the boundary."
-"os.environ".msg = "Read environment variables only through pydantic-settings."
-"os.getenv".msg = "Read environment variables only through pydantic-settings."
+"typing.cast".msg = "A cast stops the checker. Fix the type, or parse the value at the boundary."
+"typing.Any".msg = "No Any. Use a precise type, pydantic's JsonValue for JSON, or a model."
+"typing.TYPE_CHECKING".msg = "No if TYPE_CHECKING blocks: fix the module boundaries and use real runtime imports."
+"os.environ".msg = "Environment variables are read only by pydantic-settings in a configuration.py."
+"os.getenv".msg = "Environment variables are read only by pydantic-settings in a configuration.py."
+"dataclasses".msg = "Value objects are frozen pydantic models, not dataclasses."
+"typing.NamedTuple".msg = "Grouped values are frozen pydantic models, not NamedTuple bundles."
+"collections.namedtuple".msg = "Grouped values are frozen pydantic models, not namedtuple bundles."
+"requests".msg = "httpx is the one HTTP client."
+"aiohttp".msg = "httpx is the one HTTP client."
+"asyncio.gather".msg = "Use asyncio.TaskGroup: gather does not cancel siblings when one raises."
+"asyncio.wait_for".msg = "Use `async with asyncio.timeout(seconds):`."
+"functools.wraps".msg = "No hand-made decorators: write the wrapped behaviour as a plain call."
+"functools.update_wrapper".msg = "No hand-made decorators: write the wrapped behaviour as a plain call."
+"logging".msg = "Use structlog with an application-owned configuration."
+"json".msg = "JSON goes through pydantic (model_validate_json, model_dump_json, TypeAdapter)."
+"asyncio.run".msg = "Start the event loop with uvloop.run(main())."
+"asyncio.Runner".msg = "Start the event loop with uvloop.run(main())."
+"asyncio.new_event_loop".msg = "Start the event loop with uvloop.run(main())."
+"asyncio.set_event_loop_policy".msg = "Event-loop policies are deprecated since 3.14; start the loop with uvloop.run(main())."
+"uvloop.install".msg = "Event-loop policies are deprecated since 3.14; start the loop with uvloop.run(main())."
+"asyncio.to_thread".msg = "Run blocking work on its own named executor, not the default one."
+"unittest.mock.patch".msg = "Hand a fake in through a constructor keyword; nothing is patched."
+"respx".msg = "Fake an HTTP API with httpx.MockTransport."
+"pytest_httpx".msg = "Fake an HTTP API with httpx.MockTransport."
+
+[tool.ruff.lint.per-file-ignores]
+"tools/check_lint_rules.py" = ["S603"]
 
 [tool.ty.environment]
 python-version = "3.15"
@@ -73,20 +98,61 @@ redundant-condition-strict = "error"
 blanket-ignore-comment = "error"
 disjoint-cast = "error"
 missing-override-decorator = "error"
-unused-ignore-comment = "warn"
+unused-ignore-comment = "error"
 
 [tool.importlinter]
 root_package = "aster_futures_api"
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "Commands use services, services use REST and WebSocket clients"
+name = "Commands, session composition, domains and infrastructure form layers"
 type = "layers"
 containers = ["aster_futures_api"]
-layers = ["__main__", "cli", "service", "client | websocket", "shared_transport | signing", "schemas | configuration"]
+layers = [
+    "__main__",
+    "cli",
+    "lifespan",
+    "market | trading",
+    "infrastructure.aster_market | infrastructure.aster_streams",
+    "infrastructure.aster_api",
+    "configuration",
+]
 
 [[tool.importlinter.contracts]]
-name = "CLI access goes through the service"
+name = "Commands call services without reaching into exchange clients"
 type = "forbidden"
-source_modules = ["aster_futures_api.cli"]
-forbidden_modules = ["aster_futures_api.client", "aster_futures_api.websocket", "aster_futures_api.signing"]
+source_modules = ["aster_futures_api.cli", "aster_futures_api.lifespan.command"]
+forbidden_modules = [
+    "aster_futures_api.infrastructure.aster_api.account_client",
+    "aster_futures_api.infrastructure.aster_api.authentication",
+    "aster_futures_api.infrastructure.aster_api.transport",
+    "aster_futures_api.infrastructure.aster_streams.client",
+    "aster_futures_api.infrastructure.aster_market.client",
+    "httpx", "websockets", "eth_account",
+]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Market and trading services have independent responsibilities"
+type = "independence"
+modules = ["aster_futures_api.market", "aster_futures_api.trading"]
+
+[[tool.importlinter.contracts]]
+name = "Exchange schemas do not open connections or depend on use cases"
+type = "forbidden"
+source_modules = [
+    "aster_futures_api.infrastructure.aster_api.schemas",
+    "aster_futures_api.infrastructure.aster_streams.schemas",
+    "aster_futures_api.infrastructure.aster_market.schemas",
+    "aster_futures_api.trading.schemas",
+]
+forbidden_modules = [
+    "httpx", "websockets", "eth_account", "typer", "uvloop",
+    "aster_futures_api.infrastructure.aster_api.account_client",
+    "aster_futures_api.infrastructure.aster_api.transport",
+    "aster_futures_api.infrastructure.aster_streams.client",
+    "aster_futures_api.infrastructure.aster_market.client",
+    "aster_futures_api.market.service",
+    "aster_futures_api.trading.service",
+    "aster_futures_api.trading.order_service",
+]

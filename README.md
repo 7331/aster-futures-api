@@ -1,85 +1,110 @@
 # Aster Futures API
 
-Async Python 3.15 client for Aster Futures V3. It reads public quotes and streams without credentials. Applications supply their own account settings when using the optional signed client.
+An async Python 3.15+ client for [Aster Futures V3](https://github.com/asterdex/api-docs/blob/master/V3%28Recommended%29/EN/aster-finance-futures-api-v3.md). Read prices, market depth, trades, funding and candles without an account. Applications can opt into signed account and order services.
 
 ## Try it locally
 
-From the repository root, run any of the following commands. The first three print one JSON object. The last follows one contract until Ctrl+C, with one JSON object per line. Diagnostics go to stderr.
+Run from the repository root. The first three commands each print a JSON object. The last follows one contract until Ctrl+C, with a JSON object per line. Diagnostics go to stderr. All four commands use public data.
 
 ```sh
-uv run --project backend aster price BTCUSDT
-uv run --project backend aster mark ETHUSDT
-uv run --project backend aster book BTCUSDT
-uv run --project backend aster stream BTCUSDT
+uv run --project backend --locked aster price BTCUSDT
+uv run --project backend --locked aster mark ETHUSDT
+uv run --project backend --locked aster book BTCUSDT
+uv run --project backend --locked aster stream BTCUSDT
 ```
 
-## Use it in another application
+## Read market data in Python
 
-From your application's directory, install the Python package from the repository's `backend` directory.
-
-```sh
-uv add "git+https://github.com/7331/aster-futures-api#subdirectory=backend"
-```
-
-Add the `cli` extra for the `aster` command or the `signing` extra for wallet signing. To develop against a local checkout, use `uv add --editable ../aster-futures-api/backend`. To build a wheel from this repository, run `uv build backend`.
+Install the library from GitHub with `uv add "git+https://github.com/7331/aster-futures-api#subdirectory=backend"`. For a local checkout use `uv add --editable ../aster-futures-api/backend`. The `cli` extra installs Typer and uvloop. The `signing` extra installs eth-account.
 
 ```python
 import asyncio
+from contextlib import aclosing
 
 from aster_futures_api import open_aster
 
 
-async def follow_market() -> None:
-    async with open_aster() as aster:
-        price = await aster.get_price("BTCUSDT")
-        book = await aster.get_book("ETHUSDT")
-        print(price.price, book.bid_price, book.ask_price)
-        async for mark in aster.stream_mark_prices():
-            if mark.symbol == "BTCUSDT":
-                print(mark.event_time_milliseconds, mark.mark_price)
+async def read_bitcoin() -> None:
+    async with open_aster() as market:
+        quote = await market.get_price("BTCUSDT")
+        rules = await market.get_symbol_rules(quote.symbol)
+        print(quote.price, rules.price_tick_size)
+        async with aclosing(market.stream_mark_price(quote.symbol)) as updates:
+            mark = await anext(updates)
+            print(mark.event_time_milliseconds, mark.mark_price)
 
 
-asyncio.run(follow_market())
+asyncio.run(read_bitcoin())
 ```
 
-`get_price` returns the last trade. `get_mark` returns the mark, index, funding rate and next funding time. `get_book` returns bid and ask prices and sizes. These quotes and streamed mark prices use Python `Decimal` values serialized as strings. Exchange timestamps are Unix milliseconds.
+Keep one session open for related operations. Each session owns its HTTP pool, subscriptions and cached data. Prices and quantities use `Decimal`. A missing funding rate is `None`. Times ending in `_milliseconds` are Unix milliseconds.
 
-Each stream iterator opens a separate WebSocket. Consume it promptly. Use `contextlib.aclosing` around an iterator if you break out of a loop while keeping the service open. Leaving `open_aster()` closes its streams and releases its HTTP client. Separate scripts need a shared publisher or storage layer to share one connection.
+Use `get_book` for the top of the book, `get_order_book_depth` for multiple levels and `get_symbol` for a listing with its trading rules. Historical calls include `list_klines`, `list_mark_price_klines`, `list_aggregate_trades`, `list_aggregate_trades_from_id` and `list_funding_rates`. The [public market check](e2e/public_market.py) exercises these calls together.
 
-## What happens during an outage
+To size a limit order, `rules.floor_quantity_for_notional(budget, price=price)` rounds down to the lot step. It can return zero. Compare it with `rules.get_minimum_limit_quantity(price=price)` and `rules.maximum_quantity`. If the minimum exceeds the budget, the application decides whether to skip. Use `floor_market_quantity` and the market limits for a market order.
 
-| Iterator | Returns | Time without a valid message before reconnecting |
+## Follow streams
+
+`market.stream_mark_price(symbol)` checks the contract over REST and subscribes to that symbol's one-second channel. Each iterator opens its own connection. Use one reader and distribute its updates in your application when several consumers need the same data.
+
+| Method on `market.streams` | Output | Idle timeout |
 | --- | --- | --- |
-| `stream_mark_prices()` | One mark at a time across all contracts | 5 seconds |
-| `stream_mark_price_batches()` | One validated list per all-contract mark message | 5 seconds |
-| `stream_book_tickers()` | Bid and ask updates across all contracts | 15 seconds |
-| `stream_minute_klines(("BTCUSDT", "ETHUSDT"))` | Candle updates for the requested symbols, including open candles | 120 seconds per connection |
-| `stream_liquidations()` | Liquidation events | Transport heartbeat only, since long quiet periods are normal |
+| `stream_mark_price_batches()` | One tuple of fresh marks per exchange batch | 5 seconds |
+| `stream_mark_prices()` | One mark at a time from the batch feed | 5 seconds |
+| `stream_book_tickers()` | Best bid and ask updates | 15 seconds |
+| `stream_minute_klines(symbols)` | Minute candles for the requested symbols | 120 seconds |
+| `stream_liquidations()` | Liquidation events | None, events can be infrequent |
 
-An unexpected disconnect or a clean server close triggers a new subscription to the same channels. The delay starts at three seconds and doubles to a maximum of 30 seconds if attempts fail before valid data arrives. A valid message resets the delay. Invalid frames are skipped and counted. Empty mark batches and marks more than five seconds from the local clock do not keep the connection healthy. Keep the host clock synchronized.
+A disconnect or idle feed triggers a reconnect. The delay starts at three seconds and doubles up to 30 seconds. The first valid update marks recovery. An application exception in a callback propagates to the caller. Closing the session stops its streams.
 
-The client emits `stream_connected`, `stream_message_unreadable`, `stream_stalled`, `stream_reconnecting` and `stream_recovered` through structlog. The application controls the output. For counters or alerts, pass a synchronous callback to `open_aster(on_stream_event=...)` and inspect the `StreamEvent` fields `stream`, `kind` and `reason`. The client reports recovery after the first valid message. Cancellation and application errors propagate to the caller. Reconnection cannot replay missed ticks. Check each symbol's timestamp before using a cached price.
+Pass a synchronous callback to `open_aster(on_stream_event=...)` for `CONNECTED`, `BAD_MESSAGE`, `STALLED`, `RECONNECTING` and `RECOVERED` events. A bad or stale mark is dropped individually. A healthy batch or grouped candle feed can still have a gap for one symbol. Check individual timestamps before acting. Reconnection does not replay missed updates.
 
-## REST and signed calls
+## Signed accounts and order recovery
 
-Public reads use HTTPX with a default 15-second timeout, adjustable with `open_aster(timeout_seconds=5)`. Transient transport errors and upstream failures get up to three attempts with backoff. HTTP status and exchange error codes are checked separately, including errors inside HTTP 200 responses.
+Use `async with open_aster_account(signer=signer, user_address=address) as services` with an injected `RequestSigner`. The optional `AsterRequestSigner` takes `private_key` as a Pydantic `SecretStr`. Your application owns credential storage and logging configuration. The command line has no account or order commands.
 
-- `InvalidSymbolError` indicates blank or multiword input. `AsterRequestRejectedError` covers exchange rejections.
-- `AsterResponseError` covers unexpected redirects, malformed public responses and mismatched quote symbols.
-- `AsterRateLimitedError` includes `retry_after_seconds`. Calls during an active host cooldown fail locally. `AsterIpBannedError` specializes this for bans.
-- Catch `AsterApiError` for exchange and transport failures after handling any specific cases above.
+- `services.market` exposes the public methods above.
+- `services.account` reads positions, balances, trades, fees and leverage brackets. `prepare_isolated_leverage` changes the account configuration and verifies the returned positions.
+- `services.orders` accepts `MarketOrderRequest`, `LimitOrderRequest` or `TrailingStopOrderRequest` through `place_order`. It also supports lookup, open orders and cancellation.
 
-`AsterMarketClient` exposes additional public endpoints. Use `aggregate_trades` to read trades in a time window and `aggregate_trades_from_id` to continue from a specific aggregate trade ID. Pass the last ID plus one to start the next page. Both methods return `AggregateTrade` records.
+**Persist a unique client order ID and submission time before sending.** A lost response can mean the order already executed. The client looks up the original ID and never resends the order automatically. If it raises `AsterOrderOutcomeUnknownError`, keep its symbol, client order ID and `sent_at_milliseconds`. Pass those to `services.orders.resolve_sent_order` on the next reconciliation pass.
 
-`AsterClient` adds signed calls and requires an explicit signer, user address, base URL and timeout. Close these clients with `await client.close()`. The CLI only reads public data. The signed client never automatically resends an order after a lost response. It queries the original client order ID and raises `AsterOrderOutcomeUnknownError` if it cannot establish the result. Reconcile that ID before considering another order.
+| Result | Meaning |
+| --- | --- |
+| `EXECUTED` | A final order has a positive executed quantity and average price. This includes a partial fill followed by expiry or cancellation. |
+| `NOT_FILLED` | A final order has no fill, or a fresh lookup confirmed absence after the acceptance window and visibility margin. |
+| `UNRESOLVED` | The order can still change, its fill details are incomplete, or a missing order may still appear. Keep tracking the ID. |
 
-See the Aster [market data reference](https://github.com/asterdex/aster-skills-hub/blob/main/skills/aster-api-market-data-v3/SKILL.md) and [WebSocket reference](https://github.com/asterdex/aster-skills-hub/blob/main/skills/aster-api-websocket-v3/SKILL.md).
+A failed recovery lookup raises `AsterOrderOutcomeUnknownError`. A matching open limit order may still be resting. Check `is_settled`, `executed_quantity` and `average_price` before recording a final fill. A cancellation acknowledgement confirms identity and status. Read the resulting order for its final fill quantity.
 
-## Manual checks
+## Errors and limits
 
-Run these from the repository root. The first uses public Aster endpoints. The second runs a temporary loopback WebSocket server and exercises normal closure, abrupt loss, silence, invalid data and recovery. Both exit on completion and require no keys.
+HTTPX uses a 15-second timeout by default. Override it with `open_aster(timeout_seconds=5)`. Only transient failures on public REST reads get automatic retries, up to three attempts total. Signed requests are sent once. The client checks both HTTP status and the exchange code in the body.
+
+`AsterApiError` exposes `status_code` and `error_code` when available. `AsterInputError` covers local input problems. Invalid typed request fields raise Pydantic `ValidationError`. `AsterRequestRejectedError` indicates an exchange refusal of that request. `AsterNotExecutedError` identifies an operation known to have had no effect. `AsterResponseError` signals inconsistent data, and `AsterUnavailableError` reports a transport or upstream failure.
+
+`AsterRateLimitedError` includes a `kind` and `retry_after_seconds`. Check `market.limits.remaining_seconds` and `market.limits.used_weight_last_minute`. If multiple sessions run on the same event loop and share an IP quota, pass the same `RateLimits()` to each session explicitly.
+
+## Migrating from 0.2
+
+Version 0.3 changes public names and return types. Update imports and callers together.
+
+| Previous use | Replacement |
+| --- | --- |
+| Manually constructed public and signed clients | `open_aster()` and `open_aster_account(...)` context managers |
+| Filtering `stream_mark_prices()` for a single contract | `market.stream_mark_price(symbol)` |
+| Separate symbol metadata and rule lookups | `market.get_symbol(symbol)` and its `rules` field |
+| Separate order methods with loose arguments | `services.orders.place_order(request)` |
+| Treating a filled status as the only evidence of execution | `SentOrderOutcome.EXECUTED` and the actual executed quantity |
+| `InvalidSymbolError` and per-code exception classes | `AsterInputError` for local checks, `error_code` or `RateLimitKind` for exchange responses |
+| Mutable cached lists and float stream values | Immutable snapshots and decimal amounts |
+
+## Checks
 
 ```sh
-uv run --project backend python e2e/public_market.py
-uv run --project backend python e2e/stream_recovery.py
+uv sync --project backend --locked
+uvx --from prek==0.6.2 prek install --scope repo
+uvx --from prek==0.6.2 prek run --stage pre-push --all-files
 ```
+
+The automated exchange tests use synthetic HTTP replies and local WebSocket servers. To check the live public feeds separately, run `uv run --project backend --locked python -m e2e.public_market`. Build a wheel with `uv build backend --wheel`. See [the design guide](BACKEND-API.md) for package boundaries and checks.

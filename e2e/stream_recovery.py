@@ -3,12 +3,12 @@ from collections import Counter
 from contextlib import aclosing
 import time
 
+from aster_futures_api import StreamEvent, StreamEventKind, open_aster
 import structlog
+import uvloop
 from websockets.asyncio.server import ServerConnection, serve
 
-from aster_futures_api import StreamEvent, StreamEventKind, open_aster
-
-log = structlog.get_logger()
+log = structlog.get_logger(__name__)
 RECOVERY_COUNT = 4
 STALL_COUNT = 2
 
@@ -54,7 +54,7 @@ async def exercise_recovery() -> None:
         url = f"ws://127.0.0.1:{port}/stream?streams="
         async with (
             open_aster(stream_url=url, on_stream_event=events.append) as service,
-            aclosing(service.stream_mark_prices()) as marks,
+            aclosing(service.streams.stream_mark_prices()) as marks,
         ):
             for expected_connection in range(1, RECOVERY_COUNT + 2):
                 mark = await anext(marks)
@@ -75,4 +75,4 @@ def verify_events(events: list[StreamEvent], *, connections: int) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(exercise_recovery())
+    uvloop.run(exercise_recovery())

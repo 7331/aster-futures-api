@@ -1,0 +1,96 @@
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-push, manual]
+
+repos:
+  - repo: builtin
+    hooks:
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+        stages: [pre-commit, pre-push, manual]
+  - repo: local
+    hooks:
+      - id: lint-fix
+        name: Lint changed Python files
+        entry: uv run --project backend --locked ruff check --fix --force-exclude
+        language: system
+        files: ^(backend|e2e)/
+        types: [python]
+        require_serial: true
+        stages: [pre-commit]
+      - id: format-fix
+        name: Format changed Python files
+        entry: uv run --project backend --locked ruff format --force-exclude
+        language: system
+        files: ^(backend|e2e)/
+        types: [python]
+        require_serial: true
+        stages: [pre-commit]
+      - id: gitleaks-staged
+        name: Check staged changes for secrets
+        entry: gitleaks git --pre-commit --staged --redact --no-banner
+        language: golang
+        language_version: 1.25.4
+        additional_dependencies: [github.com/zricethezav/gitleaks/v8@v8.30.1]
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+      - id: backend-sync
+        name: Install locked dependencies
+        entry: uv sync --locked --quiet --project backend
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: backend-format
+        name: Check formatting
+        entry: uv run --directory backend --locked ruff format --check . ../e2e
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: backend-lint
+        name: Check lint rules
+        entry: uv run --directory backend --locked ruff check . ../e2e
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: backend-types
+        name: Check types
+        entry: uv run --directory backend --locked ty check . ../e2e
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: backend-rules
+        name: Verify Ruff and ty on invalid samples
+        entry: uv run --directory backend --locked python tools/check_lint_rules.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: backend-design
+        name: Check schema ownership and service contracts
+        entry: uv run --directory backend --locked python tools/check_design.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: backend-dependencies
+        name: Check dependencies
+        entry: uv run --directory backend --locked deptry .
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: backend-imports
+        name: Check import boundaries
+        entry: uv run --directory backend --locked lint-imports
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: exchange-contracts
+        name: Exercise the offline exchange and stream tests
+        entry: uv run --project backend --locked python -m unittest e2e.offline_exchange e2e.stream_contracts
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: stream-recovery
+        name: Recover after closes, network loss and stalled data
+        entry: uv run --project backend --locked python -m e2e.stream_recovery
+        language: system
+        pass_filenames: false
+        always_run: true
