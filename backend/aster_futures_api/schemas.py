@@ -298,6 +298,14 @@ class OrderBookDepth(AsterModel):
     asks: list[tuple[float, float]]
 
 
+class AggregateTrade(AsterModel):
+    aggregate_id: int = Field(alias="a", ge=0)
+    time_milliseconds: int = Field(alias="T", gt=0)
+    price: Decimal = Field(alias="p", gt=0)
+    quantity: Decimal = Field(alias="q", gt=0)
+    buyer_is_maker: bool = Field(alias="m")
+
+
 class Kline(AsterModel):
     open_time_milliseconds: int
     open: Decimal

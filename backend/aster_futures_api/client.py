@@ -21,6 +21,7 @@ from aster_futures_api.schemas import (
     RATE_LIMIT_ERROR_CODE,
     RATE_LIMITED_HTTP_STATUS,
     SUCCESS_BODY_CODE,
+    AggregateTrade,
     AssetBalance,
     AsterApiError,
     AsterMarginSetupNotAppliedError,
@@ -78,6 +79,7 @@ lazy from aster_futures_api.signing import AsterRequestSigner
 
 log = structlog.get_logger()
 
+AGGREGATE_TRADES = TypeAdapter(list[AggregateTrade])
 FUNDING_RATES = TypeAdapter(list[FundingRate])
 FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
 RETRY_AFTER_HEADER = "Retry-After"
@@ -201,6 +203,27 @@ class AsterMarketClient:
     async def order_book_depth(self, *, symbol: str, limit: int) -> OrderBookDepth:
         return await self._public_get(
             "/fapi/v3/depth", parameters={"symbol": symbol, "limit": str(limit)}, parse=OrderBookDepth.model_validate
+        )
+
+    async def aggregate_trades(
+        self, *, symbol: str, start_time_milliseconds: int, end_time_milliseconds: int, limit: int
+    ) -> list[AggregateTrade]:
+        return await self._public_get(
+            "/fapi/v3/aggTrades",
+            parameters={
+                "symbol": symbol,
+                "startTime": str(start_time_milliseconds),
+                "endTime": str(end_time_milliseconds),
+                "limit": str(limit),
+            },
+            parse=AGGREGATE_TRADES.validate_python,
+        )
+
+    async def aggregate_trades_from_id(self, *, symbol: str, aggregate_id: int, limit: int) -> list[AggregateTrade]:
+        return await self._public_get(
+            "/fapi/v3/aggTrades",
+            parameters={"symbol": symbol, "fromId": str(aggregate_id), "limit": str(limit)},
+            parse=AGGREGATE_TRADES.validate_python,
         )
 
     async def funding_rate_history(self, *, symbol: str, start_time_milliseconds: int, limit: int) -> list[FundingRate]:

@@ -1,7 +1,8 @@
-lazy from aster_futures_api.client import AsterClient, AsterMarketClient
+lazy from aster_futures_api.client import AsterClient, AsterMarketClient, symbol_rules_from_listing
 lazy from aster_futures_api.configuration import ASTER_FUTURES_URL
 lazy from aster_futures_api.schemas import (
     KLINE_ROWS,
+    AggregateTrade,
     AssetBalance,
     AsterAccountHaltedError,
     AsterApiError,
@@ -33,7 +34,9 @@ lazy from aster_futures_api.schemas import (
     PositionSide,
     SentOrderOutcome,
     SentOrderResolution,
+    SymbolInformation,
     SymbolLabels,
+    SymbolRules,
     TickerPrice,
     TimeInForce,
     UserTrade,
@@ -47,6 +50,7 @@ lazy from aster_futures_api.websocket import AsterStreams, StreamEvent, StreamEv
 __all__ = [
     "ASTER_FUTURES_URL",
     "KLINE_ROWS",
+    "AggregateTrade",
     "AssetBalance",
     "AsterAccountHaltedError",
     "AsterApiError",
@@ -86,11 +90,14 @@ __all__ = [
     "SentOrderResolution",
     "StreamEvent",
     "StreamEventKind",
+    "SymbolInformation",
     "SymbolLabels",
+    "SymbolRules",
     "TickerPrice",
     "TimeInForce",
     "UserTrade",
     "WorkingType",
     "held_quantity_of_positions",
     "open_aster",
+    "symbol_rules_from_listing",
 ]

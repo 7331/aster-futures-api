@@ -15,13 +15,13 @@ uv run --project backend aster stream BTCUSDT
 
 ## Use it in another application
 
-With both repositories beside one another, run this from your application's directory.
+From your application's directory, install the Python package from the repository's `backend` directory.
 
 ```sh
-uv add --editable ../aster-futures-api/backend
+uv add "git+https://github.com/7331/aster-futures-api#subdirectory=backend"
 ```
 
-Add the `cli` extra for the `aster` command or the `signing` extra for wallet signing. The scanner uses both. The package is local and can also be installed from a wheel built with `uv build backend`.
+Add the `cli` extra for the `aster` command or the `signing` extra for wallet signing. To develop against a local checkout, use `uv add --editable ../aster-futures-api/backend`. To build a wheel from this repository, run `uv build backend`.
 
 ```python
 import asyncio
@@ -69,7 +69,9 @@ Public reads use HTTPX with a default 15-second timeout, adjustable with `open_a
 - `AsterRateLimitedError` includes `retry_after_seconds`. Calls during an active host cooldown fail locally. `AsterIpBannedError` specializes this for bans.
 - Catch `AsterApiError` for exchange and transport failures after handling any specific cases above.
 
-`AsterMarketClient` exposes additional public endpoints. `AsterClient` adds signed calls and requires an explicit signer, user address, base URL and timeout. Close these clients with `await client.close()`. The CLI only reads public data. The signed client never automatically resends an order after a lost response. It queries the original client order ID and raises `AsterOrderOutcomeUnknownError` if it cannot establish the result. Reconcile that ID before considering another order.
+`AsterMarketClient` exposes additional public endpoints. Use `aggregate_trades` to read trades in a time window and `aggregate_trades_from_id` to continue from a specific aggregate trade ID. Pass the last ID plus one to start the next page. Both methods return `AggregateTrade` records.
+
+`AsterClient` adds signed calls and requires an explicit signer, user address, base URL and timeout. Close these clients with `await client.close()`. The CLI only reads public data. The signed client never automatically resends an order after a lost response. It queries the original client order ID and raises `AsterOrderOutcomeUnknownError` if it cannot establish the result. Reconcile that ID before considering another order.
 
 See the Aster [market data reference](https://github.com/asterdex/aster-skills-hub/blob/main/skills/aster-api-market-data-v3/SKILL.md) and [WebSocket reference](https://github.com/asterdex/aster-skills-hub/blob/main/skills/aster-api-websocket-v3/SKILL.md).
 
