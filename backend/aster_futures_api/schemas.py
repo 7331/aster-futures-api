@@ -33,6 +33,7 @@ class OrderType(StrEnum):
 class TimeInForce(StrEnum):
     GOOD_TILL_CANCEL = "GTC"
     GOOD_TILL_CROSSING = "GTX"
+    IMMEDIATE_OR_CANCEL = "IOC"
 
 
 class WorkingType(StrEnum):
@@ -249,7 +250,11 @@ class PlacedOrder(AsterModel):
 
     @property
     def is_settled(self) -> bool:
-        return self.is_final and (self.executed_quantity <= 0 or self.average_price > 0)
+        if not self.is_final or "executed_quantity" not in self.model_fields_set:
+            return False
+        if self.executed_quantity == 0:
+            return not self.is_filled
+        return self.executed_quantity > 0 and self.average_price > 0
 
 
 @dataclass(frozen=True, slots=True)
