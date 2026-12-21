@@ -3,7 +3,9 @@ from collections import Counter
 from contextlib import aclosing
 import time
 
-from aster_futures_api import StreamEvent, StreamEventKind, open_aster
+from aster_futures_api.lifespan import open_aster
+from aster_futures_api.streams.enums import StreamEventKind
+from aster_futures_api.streams.models import StreamEvent
 import structlog
 import uvloop
 from websockets.asyncio.server import ServerConnection, serve

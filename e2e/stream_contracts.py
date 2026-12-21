@@ -4,17 +4,18 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from http import HTTPStatus
 import time
-from typing import Final
 import unittest
 
-from aster_futures_api import AsterStreams, StreamEvent, StreamEventKind
+from aster_futures_api.streams.enums import StreamEventKind
+from aster_futures_api.streams.models import StreamEvent
+from aster_futures_api.streams.service import AsterStreamsAPI
 from pydantic import JsonValue, TypeAdapter
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Request, Response
 
-FRAME: Final = TypeAdapter(JsonValue)
-MARK_CHANNEL: Final = "!markPrice@arr@1s"
+FRAME = TypeAdapter(JsonValue)
+MARK_CHANNEL = "!markPrice@arr@1s"
 
 
 def mark(symbol: str, *, timestamp: int | None = None) -> dict[str, JsonValue]:
@@ -40,10 +41,10 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
         *,
         on_event: Callable[[StreamEvent], None] | None = None,
         process_request: Callable[[ServerConnection, Request], Awaitable[Response | None]] | None = None,
-    ) -> AsterStreams:
+    ) -> AsterStreamsAPI:
         server = await self.enterAsyncContext(serve(handler, "127.0.0.1", 0, process_request=process_request))
         port = server.sockets[0].getsockname()[1]
-        streams = AsterStreams(stream_url=f"ws://127.0.0.1:{port}/stream?streams=", on_event=on_event)
+        streams = AsterStreamsAPI(stream_url=f"ws://127.0.0.1:{port}/stream?streams=", on_event=on_event)
         self.addAsyncCleanup(streams.close)
         return streams
 
@@ -73,6 +74,33 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
             [("invalid", 1), ("stale", 1)],
         )
 
+    async def test_batch_drops_blank_symbols_and_keeps_only_the_newest_mark_per_symbol(self) -> None:
+        now = time.time_ns() // 1_000_000
+
+        async def send_duplicates(connection: ServerConnection) -> None:
+            updates: list[JsonValue] = [
+                mark("BTCUSDT", timestamp=now - 2),
+                mark("  "),
+                {**mark("BADUSDT", timestamp=now), "T": True},
+                mark("BTCUSDT", timestamp=now),
+                mark("BTCUSDT", timestamp=now - 1),
+                mark("ETHUSDT", timestamp=now),
+            ]
+            await connection.send(FRAME.dump_json({"stream": MARK_CHANNEL, "data": updates}))
+            await connection.wait_closed()
+
+        events: list[StreamEvent] = []
+        streams = await self.open_streams(send_duplicates, on_event=events.append)
+        async with asyncio.timeout(2), aclosing(streams.stream_mark_price_batches()) as batches:
+            updates = await anext(batches)
+        self.assertEqual(
+            [(update.symbol, update.event_time_milliseconds) for update in updates],
+            [("BTCUSDT", now), ("ETHUSDT", now)],
+        )
+        self.assertEqual(
+            [(event.reason, event.dropped) for event in events if event.dropped], [("invalid", 2), ("duplicate", 2)]
+        )
+
     async def test_close_discards_buffered_marks(self) -> None:
         streams = await self.open_streams(send_marks)
         async with asyncio.timeout(2), aclosing(streams.stream_mark_prices()) as updates:
@@ -83,14 +111,18 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
                 await anext(updates)
 
     async def test_kline_channel_outer_symbol_and_interval_must_agree(self) -> None:
+        timestamp = time.time_ns() // 1_000_000
+
         async def send_candles(connection: ServerConnection) -> None:
-            for symbol, inner, interval in (
-                ("ETHUSDT", "ETHUSDT", "1m"),
-                ("BTCUSDT", "ETHUSDT", "1m"),
-                ("BTCUSDT", "BTCUSDT", "1h"),
-                ("BTCUSDT", "BTCUSDT", "1m"),
+            for symbol, inner, interval, offset in (
+                ("ETHUSDT", "ETHUSDT", "1m", 0),
+                ("BTCUSDT", "ETHUSDT", "1m", 0),
+                ("BTCUSDT", "BTCUSDT", "1h", 0),
+                ("BTCUSDT", "BTCUSDT", "1m", 0),
+                ("BTCUSDT", "BTCUSDT", "1m", -1),
+                ("BTCUSDT", "BTCUSDT", "1m", 1),
             ):
-                now = time.time_ns() // 1_000_000
+                now = timestamp + offset
                 await connection.send(
                     FRAME.dump_json(
                         {
@@ -122,11 +154,14 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
 
         events: list[StreamEvent] = []
         streams = await self.open_streams(send_candles, on_event=events.append)
-        async with asyncio.timeout(2), aclosing(streams.stream_minute_klines((" btcusdt ",))) as updates:
+        async with asyncio.timeout(2), aclosing(streams.stream_minute_klines(symbols=(" btcusdt ",))) as updates:
             candle = await anext(updates)
+            following = await anext(updates)
         self.assertEqual(candle.kline.symbol, "BTCUSDT")
-        self.assertEqual(streams.last_kline_times, {"BTCUSDT": candle.event_time_milliseconds})
-        self.assertEqual(sum(event.dropped for event in events), 3)
+        self.assertEqual(candle.event_time_milliseconds, timestamp)
+        self.assertEqual(following.event_time_milliseconds, timestamp + 1)
+        self.assertEqual(sum(event.dropped for event in events), 4)
+        self.assertEqual(events[-1].reason, "out_of_order")
 
     async def test_single_symbol_and_slow_consumer(self) -> None:
         paths: list[str] = []
@@ -143,7 +178,7 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
             await connection.wait_closed()
 
         streams = await self.open_streams(send_one, on_event=events.append)
-        async with asyncio.timeout(9), aclosing(streams.stream_mark_price("BTCUSDT")) as updates:
+        async with asyncio.timeout(9), aclosing(streams.stream_mark_price(symbol="BTCUSDT")) as updates:
             self.assertEqual((await anext(updates)).symbol, "BTCUSDT")
             await asyncio.sleep(5.1)
             self.assertEqual((await anext(updates)).symbol, "BTCUSDT")
@@ -215,11 +250,13 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
         streams = await self.open_streams(send_and_disconnect, on_event=events.append)
         async with asyncio.timeout(12), asyncio.TaskGroup() as group:
             group.create_task(receive_twice(streams.stream_mark_price_batches()))
-            group.create_task(receive_twice(streams.stream_mark_price("BTCUSDT")))
+            group.create_task(receive_twice(streams.stream_mark_price(symbol="BTCUSDT")))
             group.create_task(receive_twice(streams.stream_book_tickers()))
             group.create_task(receive_twice(streams.stream_liquidations()))
-            group.create_task(receive_twice(streams.stream_minute_klines(("BTCUSDT",))))
+            group.create_task(receive_twice(streams.stream_minute_klines(symbols=("BTCUSDT",))))
         self.assertEqual(sorted(connections.values()), [2] * 5)
+        recovered = [event.channels for event in events if event.kind is StreamEventKind.RECOVERED]
+        self.assertCountEqual(recovered, [(channel,) for channel in connections])
         for label, count in (("mark", 2), ("book_ticker", 1), ("kline", 1), ("liquidation", 1)):
             kinds = [event.kind for event in events if event.stream == label]
             self.assertEqual(kinds.count(StreamEventKind.CONNECTED), count)

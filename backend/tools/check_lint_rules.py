@@ -1,12 +1,10 @@
 from pathlib import Path
 import re
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 import tomllib
-from typing import Final
 
-TYPE_ERRORS: Final = """
+TYPE_ERRORS = """
 import random
 from typing import cast
 from incomplete import sometimes
@@ -44,7 +42,7 @@ def get_extra_ignore() -> int:
 
 
 def read_errors(command: list[str], *, source: str | None = None) -> str:
-    executable = Path(sys.executable).parent / command[0]
+    executable = Path(".venv/bin") / command[0]
     completed = subprocess.run(
         [executable, *command[1:]],
         text=True,

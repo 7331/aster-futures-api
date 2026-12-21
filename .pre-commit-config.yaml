@@ -64,12 +64,6 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-      - id: backend-design
-        name: Check schema ownership and service contracts
-        entry: uv run --directory backend --locked python tools/check_design.py
-        language: system
-        pass_filenames: false
-        always_run: true
       - id: backend-dependencies
         name: Check dependencies
         entry: uv run --directory backend --locked deptry .

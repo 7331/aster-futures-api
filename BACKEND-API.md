@@ -1,42 +1,40 @@
-# Aster Futures API design
+# Aster API design
 
-The library runs inside the caller's event loop. It handles exchange communication and validation. Applications own persistent storage, credentials, position sizing policy and decisions to submit or cancel an order. The optional CLI reads public quotes.
+The package has one root [service](backend/aster_futures_api/service.py). `AsterAPI` receives an HTTPX client and builds four groups of operations. The [lifespan](backend/aster_futures_api/lifespan.py) opens and closes resources for callers that want the library to own them. Importing a module performs no network access.
 
 ## Where a change belongs
 
-| Package under `backend/aster_futures_api` | Responsibility |
+| Change | File |
 | --- | --- |
-| `__init__.py` | Lazy public imports and the supported names in `__all__` |
-| `cli.py` and `__main__.py` | Typer commands and the optional CLI entry point |
-| [lifespan](backend/aster_futures_api/lifespan/lifespan.md) | Open and close resources. Run a CLI operation and separate JSON output from diagnostics. |
-| [market](backend/aster_futures_api/market/market.md) | Contract selection, market queries, listing lifetime and single-symbol subscriptions |
-| [trading](backend/aster_futures_api/trading/trading.md) | Account checks, order submission, settlement and recovery |
-| [infrastructure/aster_api](backend/aster_futures_api/infrastructure/aster_api/aster_api.md) | HTTPX transport, signed endpoints, request signing, rate limits and shared primitives |
-| [infrastructure/aster_market](backend/aster_futures_api/infrastructure/aster_market/aster_market.md) | Public REST endpoints, listing filters and market response validation |
-| [infrastructure/aster_streams](backend/aster_futures_api/infrastructure/aster_streams/aster_streams.md) | WebSocket validation, health, reconnection and shutdown |
+| A method, its path, arguments and response validation | The domain's `service.py` |
+| Pydantic response fields and request bodies | The domain's `models.py` |
+| Values shared between domains | Root `models.py` and `enums.py` |
+| REST and WebSocket URLs and HTTP timeout | Root `service.py` |
+| HTTP status checks, V3 response codes and rate limits | [responses.py](backend/aster_futures_api/responses.py) |
+| Signer, nonce generation and signed HTTPX requests | [account/authentication.py](backend/aster_futures_api/account/authentication.py) |
+| Stream deadlines, reconnects and consumer shutdown | [streams/service.py](backend/aster_futures_api/streams/service.py) |
 
-Commands invoke services. Services depend on clients and typed responses. The market and trading domains are independent. Connection code cannot import a use case. Put an endpoint path, its wire parameters and its response parser in the appropriate exchange client. Keep workflow decisions in the owning service.
+The REST groups are [market](backend/aster_futures_api/market/service.py), [account](backend/aster_futures_api/account/service.py) and [orders](backend/aster_futures_api/orders/service.py). The fourth group owns WebSocket subscriptions. Only the root service imports and composes the domain services. Domain models can be imported directly by callers. Keep `__init__.py` files empty.
 
-## Adding an operation
+## Adding an endpoint
 
-1. Decide what evidence the caller needs. Reuse an existing response shape when it describes the same data. Put wire models, closed enums and exception types in the owning package's `schemas.py`. Use a frozen Pydantic model with aliases for exchange names and a tuple for nested snapshots. A missing value must be distinguishable from a real zero.
-2. Add a typed client method. Check any symbol or order identity returned by the exchange. A V3 error can be inside an HTTP success. The common transport handles status checks, code classification and parsing errors. Keep response bodies and signed fields out of exception text.
-3. Give the service one public operation. Normalize symbols and validate inputs there. Use a single positional subject followed by keyword-only parameters. Include units in names. Use `get_` for a required value, `find_` for an optional result, `list_` for a list and `stream_` for a feed.
-4. Export the application-facing types through `aster_futures_api`. Add a public command only if useful. Keep command-specific formatting in the CLI lifetime code.
-5. Exercise the success and failure cases. Replay ambiguous submissions with the offline exchange and assert the HTTP method sequence. Exercise stream failures with a local WebSocket server. Use the public check for changes to live response formats.
+1. Reuse an existing model if it describes the same data. The shared bases map snake case to camel case. Declare explicit aliases for exchange abbreviations, timestamps with units and irregular names. Represent prices and quantities with `Decimal`.
+2. Add a keyword-only method in the owning service. Use `fetch_` for reads, `find_` for a lookup with a documented absent result, `stream_` for feeds and the operation name for writes. Return one response or one page. Leave pagination and multi-request decisions to the caller.
+3. Apply the shared response checks. Aster can return an error code with HTTP 200. Decode JSON once and validate the resulting object with Pydantic. Check identifiers against the request. Log successful operations through the module's structlog logger. Exclude signed fields and raw bodies.
+4. Exercise valid and malformed replies with `httpx.MockTransport`. For writes, assert the HTTP method sequence. Use a loopback server for stream behavior. Keep the [public check](e2e/public_market.py) read-only.
 
-## Ownership and errors
+## Request safety
 
-A session has one HTTPX client and one stream manager. Reuse a session inside an event loop. A shared `RateLimits` instance coordinates a quota only when supplied explicitly. Listing and leverage snapshots last ten minutes. Fee snapshots last one day and are bounded by symbol count. Each refresh has one owner. Expired values are unavailable on a failed refresh. Closing the session drops its snapshots and closes its network resources.
+Public GETs retry transient failures at most twice. Signed reads and writes never retry. A signed GET adds its query inside the transport and restores the clean URL before HTTPX logs the request. Writes carry form data. Signed requests require HTTPS and disable redirects.
 
-A request refusal and an unknown submission require different action. A failure to read an existing order says nothing about whether the original request succeeded. An unresolved order keeps its original client order ID and submission time. An absent order needs a second lookup after exchange time passes the ten-second nonce window plus a three-second visibility margin. A known exchange ID, a matching order and a final execution are distinct pieces of evidence.
+On an ambiguous order submission the caller receives the original identity, nonce timestamp and cause. Both an immediate reply and a later lookup must match the submitted terms. A lookup also needs the order creation time. A final partial fill can be settled without being fully filled. Only the caller knows which pending state to retain and when to reconcile.
 
-The application configures structlog and supplies its signer. The CLI starts uvloop and writes JSON to stdout and logs to stderr. Do not configure logging or open sockets at import time.
+A rate limit can affect the host, the IP or new orders. Use one `RateLimits` instance per session, or share it explicitly if several sessions consume the same quota.
 
 ## Checks
 
-The package targets Python 3.15 in project metadata, Ruff, ty and the repository interpreter pin. The checks in [the hook configuration](.pre-commit-config.yaml) also run on GitHub. From the repository root run `uvx --from prek==0.6.2 prek run --stage pre-push --all-files`.
+The [repository hooks](.pre-commit-config.yaml) and [CI](.github/workflows/ci.yml) use the locked environment. The full command is `uvx --from prek==0.6.2 prek run --stage pre-push --all-files`.
 
-Ruff checks formatting, imports and banned APIs. ty checks the package, tooling and examples. The rule fixtures make each banned API and each strict type rule fail on a known violation. The Python 3.15 AST check also reads files with lazy imports. Import Linter enforces dependencies between packages. Deptry checks dependency declarations. The staged commit hook checks for secrets. All automated exchange traffic uses synthetic replies or loopback servers.
+Ruff checks imports, formatting, signatures and banned APIs. The project omits docstring and copyright requirements, lets the formatter manage trailing commas and allows runtime imports for Pydantic annotations. Error messages belong at the raise site. The rule fixture verifies the configured bans and strict ty rules. Import Linter checks module boundaries. Deptry verifies dependencies. The pre-commit hook checks staged changes for secrets.
 
-The [usage guide](README.md) covers the optional live public check, wheel build, API migration and recovery outcomes.
+The [offline HTTP tests](e2e/offline_exchange.py) cover signing, quotas, parsing and order identity. The [stream tests](e2e/stream_contracts.py) and [recovery exercise](e2e/stream_recovery.py) cover malformed updates, cancellation, connection loss, idle streams and reconnects.
