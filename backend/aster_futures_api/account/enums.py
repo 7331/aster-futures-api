@@ -1,6 +1,6 @@
 from enum import StrEnum
 
 
-class MarginType(StrEnum):
+class AsterMarginType(StrEnum):
     ISOLATED = "ISOLATED"
     CROSSED = "CROSSED"

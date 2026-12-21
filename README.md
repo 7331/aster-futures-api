@@ -1,26 +1,30 @@
 # Aster Futures API
 
-An async Python 3.15+ library for [Aster Futures V3](https://github.com/asterdex/api-docs/blob/master/V3%28Recommended%29/EN/aster-finance-futures-api-v3.md). One session gives you market data, WebSocket streams and optional signed access to balances, positions and orders.
+An async Python 3.15+ library for [Aster Futures V3](https://github.com/asterdex/api-docs/blob/master/V3%28Recommended%29/EN/aster-finance-futures-api-v3.md).
 
-## Read a price
+Use `uv add --editable ../aster-futures-api/backend` from a neighboring Python project. Install `../aster-futures-api/backend[signing]` if you also need an account.
 
-From a project next to this checkout, install the library with `uv add --editable ../aster-futures-api/backend`. Run the following in your application's event loop.
+## Read market data
 
 ```python
 from decimal import Decimal
 
-from aster_futures_api.lifespan import open_aster
+from aster_futures_api.client import open_aster_api_httpx_client
+from aster_futures_api.configuration import AsterAPIConfiguration
+from aster_futures_api.market.models import AsterDepthQuery
+from aster_futures_api.service import AsterAPI
 
 
-async def bitcoin_price() -> Decimal:
-    async with open_aster() as aster:
-        quote = await aster.market.fetch_price(symbol="BTCUSDT")
-        return quote.price
+async def best_bid(symbol: str) -> Decimal:
+    configuration = AsterAPIConfiguration()
+    async with open_aster_api_httpx_client(configuration=configuration) as client:
+        aster = AsterAPI(httpx_client=client)
+        query = AsterDepthQuery(symbol=symbol, limit=5)
+        depth = await aster.market.fetch_order_book_depth(query=query)
+        return depth.bids[0][0]
 ```
 
-Open one session for the application's lifetime when calling several endpoints. The context manager closes its HTTPX connection pool and WebSocket connections on exit. Applications that already own an HTTPX client can create `AsterAPI(httpx_client=client)` from `aster_futures_api.service`. Set the client's base URL to `ASTER_FUTURES_URL`. On shutdown, call `await aster.streams.aclose()` and close your own client.
-
-## Find an endpoint
+Keep one client open across calls. The factory yields an `httpx.AsyncClient` and closes it on exit. If your application already has a client, pass it to `AsterAPI(httpx_client=client)` with the exchange base URL configured. The application owns that client's lifetime, authentication and retry policy.
 
 | Service | Operations |
 | --- | --- |
@@ -29,106 +33,69 @@ Open one session for the application's lifetime when calling several endpoints. 
 | [account](backend/aster_futures_api/account/service.py) | Balances, positions, trades, commission rates, leverage brackets, margin type and leverage |
 | [orders](backend/aster_futures_api/orders/service.py) | Place, fetch by exchange or client ID, list open orders and cancel |
 
-A simple lookup takes a keyword such as `symbol=`. Pass a model as `query=` for a multi-field read or `body=` for a write. Each call returns one response or one page. The application controls pagination, caching and structlog configuration.
+Simple lookups accept keywords such as `await aster.market.fetch_price(symbol="BTCUSDT")`. Use `query=` for multi-field reads and `body=` for writes. Each method returns one reply or one page. Prices and quantities use `Decimal`.
 
-```python
-from aster_futures_api.market.models import DepthQuery, OrderBookDepth, SymbolRules
-from aster_futures_api.service import AsterAPI
-
-
-async def bitcoin_rules(aster: AsterAPI) -> SymbolRules:
-    listings = await aster.market.fetch_exchange_information()
-    return listings.get_symbol(symbol="BTCUSDT").rules
-
-
-async def bitcoin_depth(aster: AsterAPI) -> OrderBookDepth:
-    query = DepthQuery(symbol="BTCUSDT", limit=20)
-    return await aster.market.fetch_order_book_depth(query=query)
-```
-
-Prices and quantities use `Decimal`. For a limit order, `rules.floor_quantity_for_notional(budget, price=limit_price)` rounds down to the lot step. It can return zero. Compare that result with `rules.get_minimum_limit_quantity(price=limit_price)` and `rules.maximum_quantity` before submitting.
+`fetch_exchange_information()` returns the exchange's listings and their filters. Check the filters for the contract you select before sizing an order. Applications own the rounding rules, exposure limits and treatment of missing filters.
 
 ## Follow a feed
 
 ```python
 from contextlib import aclosing
 
-from aster_futures_api.lifespan import open_aster
-from aster_futures_api.streams.models import MarkPriceUpdate
+from aster_futures_api.streams.models import AsterMarkPriceUpdate
+from aster_futures_api.streams.service import AsterStreamsAPI
 
 
-async def next_bitcoin_mark() -> MarkPriceUpdate:
-    async with open_aster() as aster:
-        async with aclosing(aster.streams.stream_mark_price(symbol="BTCUSDT")) as marks:
-            return await anext(marks)
+async def next_bitcoin_mark() -> AsterMarkPriceUpdate:
+    async with (
+        aclosing(AsterStreamsAPI()) as streams,
+        aclosing(streams.stream_mark_price(symbol="BTCUSDT")) as marks,
+    ):
+        return await anext(marks)
 ```
 
-Each iterator starts a connection when consumed. For several readers, distribute the updates from a single iterator in your application.
+Each iterator opens a WebSocket when first read. Use one iterator and distribute its updates to share a connection. Pass `configuration=AsterStreamConfiguration(...)` to customize the following defaults and `on_event=` to receive [stream events](backend/aster_futures_api/streams/models.py).
 
-| Method on `aster.streams` | Time without a valid update before reconnecting |
+| Feed | Idle time before reconnecting |
 | --- | --- |
 | `stream_mark_price(symbol=...)`, `stream_mark_prices()`, `stream_mark_price_batches()` | 5 seconds |
 | `stream_book_tickers()` | 15 seconds |
 | `stream_minute_klines(symbols=...)` | 120 seconds |
-| `stream_liquidations()` | No idle deadline because events can be infrequent |
+| `stream_liquidations()` | No idle deadline |
 
-Transient disconnects trigger a reconnect after three seconds. Consecutive failures double the wait up to 30 seconds. The first valid update marks recovery. A grouped feed can still miss a particular symbol. Check individual timestamps and fill gaps from historical data as needed.
+Transient disconnects trigger a retry after three seconds. Consecutive failures double the delay up to 30 seconds. Recovery starts with the first valid update. Marks, book tickers and candles discard timestamps older than the last accepted one for that symbol and subscription, including after reconnects. A grouped feed can still miss a symbol. Check individual timestamps and fill gaps separately.
 
-Pass a synchronous `on_stream_event` callback to `open_aster` to receive [events](backend/aster_futures_api/streams/models.py) with their subscribed channels, reason and dropped count. Exceptions in your callback propagate to the consumer. Cancel the consumer or close the session to stop reconnecting.
-
-## Use a signed account
-
-Install the `signing` extra with `uv add --editable '../aster-futures-api/backend[signing]'`. Load the user address and signing key in your application. If you also supply `agent_address`, the session checks it against the key before sending a request. Only the account and order services receive the signing function.
+## Read a signed account
 
 ```python
-from aster_futures_api.account.models import AsterCredentials, Position
-from aster_futures_api.lifespan import open_aster
-from pydantic import SecretStr
-
-
-async def positions(*, user_address: str, private_key: SecretStr) -> list[Position]:
-    credentials = AsterCredentials(user_address=user_address, private_key=private_key)
-    async with open_aster(credentials=credentials) as aster:
-        return await aster.account.fetch_positions()
-```
-
-## Failures and retries
-
-Every REST method calls `response.raise_for_status()`. A failed HTTP status raises `httpx.HTTPStatusError` with the original response, including headers such as `Retry-After`. Transport failures propagate as `httpx.RequestError`. Invalid data, including an error code in an HTTP 200 response, raises `ValueError` or its subclass `pydantic.ValidationError`.
-
-`open_aster` gives a public GET up to three attempts for transient transport errors and 5xx responses. Signed operations have one attempt. Applications decide when to resume after a rate limit. Keep raw request bodies, request extensions, response data and validation inputs out of logs.
-
-**Reconcile an uncertain submission before placing another order.** Aster [documents that an HTTP 503 can follow successful execution](https://github.com/asterdex/api-docs/blob/master/V3%28Recommended%29/EN/aster-finance-futures-api-v3.md#general-api-information). Give each submission a unique client order ID and save the complete [order request](backend/aster_futures_api/orders/models.py). Pass a synchronous callback to `aster.orders.place_order(body=request, on_signed=save_time)` to persist the signing time in milliseconds before transmission. If the callback raises, the request stays local.
-
-After a timeout, an uncertain response or an invalid acknowledgement, keep the request and its timestamp. Look up the original client order ID and verify the returned terms.
-
-```python
-from aster_futures_api.orders.models import ClientOrderQuery, NewOrder, PlacedOrder
+from aster_futures_api.account.models import AsterPosition
+from aster_futures_api.client import open_aster_api_httpx_client
+from aster_futures_api.configuration import AsterAPIConfiguration, AsterCredentials
 from aster_futures_api.service import AsterAPI
 
 
-async def verify_order(aster: AsterAPI, *, request: NewOrder, sent_at_milliseconds: int) -> PlacedOrder:
-    query = ClientOrderQuery(symbol=request.symbol, client_order_id=request.client_order_id)
-    order = await aster.orders.fetch_order_by_client_id(query=query)
-    order.require_lookup(order=request, sent_at_milliseconds=sent_at_milliseconds)
-    return order
+async def positions(credentials: AsterCredentials) -> list[AsterPosition]:
+    configuration = AsterAPIConfiguration(credentials=credentials)
+    async with open_aster_api_httpx_client(configuration=configuration) as client:
+        aster = AsterAPI(httpx_client=client)
+        return await aster.account.fetch_positions()
 ```
 
-A missing order can appear later. A failed lookup leaves the outcome unknown. The application owns reconciliation and settlement polling. A cancellation or expiry can include a partial fill. Check `is_settled`, `executed_quantity` and `average_price` before counting it.
+Load `user_address` and `private_key` in your application. Pass the key as a Pydantic `SecretStr`. If you include `agent_address`, the signer checks that it matches the key. Market methods remain public in a signed session. Account and order methods need authentication.
+
+## Failures and retries
+
+Each REST method calls `response.raise_for_status()`. HTTPX retains the original response and rate-limit headers on `httpx.HTTPStatusError`. Pydantic rejects malformed replies, mismatched identifiers and exchange errors returned in successful HTTP responses. Configure structlog in your application.
+
+The factory retries eligible public GET failures up to three times after the first attempt. It surfaces 418 and 429 responses immediately. Signed reads and writes have no automatic retries.
+
+**Check an uncertain order before submitting another.** Aster [documents that an HTTP 503 can follow successful execution](https://github.com/asterdex/api-docs/blob/master/V3%28Recommended%29/EN/aster-finance-futures-api-v3.md#general-api-information). Save the complete [order body](backend/aster_futures_api/orders/models.py), unique client order ID and submission time before sending. If the record must match the signing time exactly, set `nonce_microseconds` on the order body and save that value first.
+
+Use `fetch_order_by_client_id(query=AsterClientOrderQuery(...))` to compare the creation time and returned terms with the saved request. A missing order may appear later. A failed lookup leaves the outcome unknown. A canceled or expired order can include a partial fill. Check the executed quantity and average price before acting.
 
 ## Upgrading from 0.3
 
-Import `open_aster` from `aster_futures_api.lifespan`, `AsterAPI` from `aster_futures_api.service` and models from the domain that owns them. Package markers are empty. Version 0.4 removes the CLI and the SDK exception hierarchy.
-
-| Previous call | Current call |
-| --- | --- |
-| `open_aster_account(...)` | `open_aster(credentials=credentials)` |
-| `market.get_price(symbol)` | `aster.market.fetch_price(symbol=symbol)` |
-| `market.get_symbol_rules(symbol)` | `(await aster.market.fetch_exchange_information()).get_symbol(symbol=symbol).rules` |
-| `market.stream_mark_price(symbol)` | `aster.streams.stream_mark_price(symbol=symbol)` |
-| `account.list_positions()` | `aster.account.fetch_positions()` |
-| `orders.get_order(symbol, order_id=...)` | `aster.orders.fetch_order(query=OrderQuery(symbol=symbol, order_id=order_id))` |
-| `orders.resolve_sent_order(...)` | Application lookup, original request comparison and settlement policy |
+Version 0.4 removes the CLI and custom SDK exceptions. Import models from their domain and build `AsterAPI` with an HTTPX client. Open `AsterStreamsAPI` separately for feeds. Move pagination, symbol selection, sizing, order persistence and reconciliation into the application.
 
 ## Development
 

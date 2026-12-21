@@ -2,15 +2,18 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
-from aster_futures_api.enums import KlineInterval
-from aster_futures_api.lifespan import open_aster
+from aster_futures_api.client import open_aster_api_httpx_client
+from aster_futures_api.configuration import AsterAPIConfiguration
+from aster_futures_api.enums import AsterKlineInterval
 from aster_futures_api.market.models import (
-    AggregateTradesQuery,
-    DepthQuery,
-    FundingRatesQuery,
-    KlinesQuery,
-    MarkPriceKlinesQuery,
+    AsterAggregateTradesQuery,
+    AsterDepthQuery,
+    AsterFundingRatesQuery,
+    AsterKlinesQuery,
+    AsterMarkPriceKlinesQuery,
 )
+from aster_futures_api.service import AsterAPI
+from aster_futures_api.streams.service import AsterStreamsAPI
 import structlog
 import uvloop
 
@@ -24,40 +27,50 @@ async def read_update[Update](updates: AsyncGenerator[Update]) -> Update:
 
 async def read_market() -> None:
     symbol = "BTCUSDT"
-    async with asyncio.timeout(60), open_aster() as api:
+    async with (
+        asyncio.timeout(60),
+        open_aster_api_httpx_client(configuration=AsterAPIConfiguration()) as client,
+        aclosing(AsterStreamsAPI()) as streams,
+    ):
+        api = AsterAPI(httpx_client=client)
         market = api.market
         now = (await market.fetch_server_time()).server_time_milliseconds
         async with asyncio.TaskGroup() as group:
             price = group.create_task(market.fetch_price(symbol=" btcusdt "))
             mark = group.create_task(market.fetch_mark(symbol=symbol))
             book = group.create_task(market.fetch_book(symbol=symbol))
-            depth = group.create_task(market.fetch_order_book_depth(query=DepthQuery(symbol=symbol, limit=5)))
+            depth = group.create_task(market.fetch_order_book_depth(query=AsterDepthQuery(symbol=symbol, limit=5)))
             directory = group.create_task(market.fetch_exchange_information())
             trades = group.create_task(
                 market.fetch_aggregate_trades(
-                    query=AggregateTradesQuery(
+                    query=AsterAggregateTradesQuery(
                         symbol=symbol, start_time_milliseconds=now - 60_000, end_time_milliseconds=now, limit=5
                     )
                 )
             )
             rates = group.create_task(
                 market.fetch_funding_rates(
-                    query=FundingRatesQuery(symbol=symbol, start_time_milliseconds=now - 86_400_000, limit=3)
+                    query=AsterFundingRatesQuery(symbol=symbol, start_time_milliseconds=now - 86_400_000, limit=3)
                 )
             )
             bars = group.create_task(
                 market.fetch_klines(
-                    query=KlinesQuery(symbol=symbol, interval=KlineInterval.MINUTE, end_time_milliseconds=now, limit=5)
+                    query=AsterKlinesQuery(
+                        symbol=symbol, interval=AsterKlineInterval.MINUTE, end_time_milliseconds=now, limit=5
+                    )
                 )
             )
             marks = group.create_task(
                 market.fetch_mark_price_klines(
-                    query=MarkPriceKlinesQuery(
-                        symbol=symbol, interval=KlineInterval.HOUR, start_time_milliseconds=now - 7_200_000, limit=2
+                    query=AsterMarkPriceKlinesQuery(
+                        symbol=symbol,
+                        interval=AsterKlineInterval.HOUR,
+                        start_time_milliseconds=now - 7_200_000,
+                        limit=2,
                     )
                 )
             )
-        listing = directory.result().get_symbol(symbol=symbol)
+        listing = next(item for item in directory.result().symbols if item.symbol == symbol)
         if {price.result().symbol, mark.result().symbol, book.result().symbol, listing.symbol} != {symbol}:
             raise RuntimeError("Unexpected contract")
         if book.result().bid_price > book.result().ask_price or not depth.result().bids or not depth.result().asks:
@@ -66,17 +79,18 @@ async def read_market() -> None:
             raise RuntimeError("Expected recent trades, funding and bars")
         next_id = trades.result()[-1].aggregate_id + 1
         page = await market.fetch_aggregate_trades(
-            query=AggregateTradesQuery(symbol=symbol, aggregate_id=next_id, limit=2)
+            query=AsterAggregateTradesQuery(symbol=symbol, aggregate_id=next_id, limit=2)
         )
         if page and page[0].aggregate_id < next_id:
             raise RuntimeError("Unexpected trade pagination")
-        if listing.rules.floor_price(price.result().price) != price.result().price:
+        tick = next(row.tick_size for row in listing.filters if row.filter_type == "PRICE_FILTER")
+        if tick is None or tick <= 0 or price.result().price % tick:
             raise RuntimeError("Price does not match the listed tick")
         async with asyncio.TaskGroup() as group:
-            update = group.create_task(read_update(api.streams.stream_mark_price(symbol=symbol)))
-            batch = group.create_task(read_update(api.streams.stream_mark_price_batches()))
-            ticker = group.create_task(read_update(api.streams.stream_book_tickers()))
-            candle = group.create_task(read_update(api.streams.stream_minute_klines(symbols=(symbol,))))
+            update = group.create_task(read_update(streams.stream_mark_price(symbol=symbol)))
+            batch = group.create_task(read_update(streams.stream_mark_price_batches()))
+            ticker = group.create_task(read_update(streams.stream_book_tickers()))
+            candle = group.create_task(read_update(streams.stream_minute_klines(symbols=(symbol,))))
         if update.result().symbol != symbol or not batch.result() or candle.result().kline.symbol != symbol:
             raise RuntimeError("Unexpected stream contract")
         if not ticker.result().ask_price.is_finite() or not candle.result().kline.close.is_finite():

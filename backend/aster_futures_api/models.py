@@ -1,32 +1,42 @@
 from decimal import Decimal
 from typing import Annotated, Self
 
-import httpx
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StringConstraints, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    TypeAdapter,
+    ValidationInfo,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
-type PositiveAmount = Annotated[Decimal, Field(gt=0)]
-type NonNegativeAmount = Annotated[Decimal, Field(ge=0)]
-type TimestampMilliseconds = Annotated[StrictInt, Field(gt=0)]
-type Symbol = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[\w-]*[^\W_][\w-]*$")]
+type AsterPositiveAmount = Annotated[Decimal, Field(gt=0)]
+type AsterNonNegativeAmount = Annotated[Decimal, Field(ge=0)]
+type AsterTimestampMilliseconds = Annotated[StrictInt, Field(gt=0)]
+type AsterSymbol = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[\w-]*[^\W_][\w-]*$")
+]
 
 
 def normalize_symbol(symbol: str) -> str:
-    return TypeAdapter(Symbol).validate_python(symbol)
+    return TypeAdapter(AsterSymbol).validate_python(symbol)
 
 
 class AsterQuery(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True, frozen=True, extra="forbid")
 
-    def to_params(self) -> httpx.QueryParams:
-        return httpx.QueryParams(self.model_dump(mode="json", by_alias=True, exclude_none=True))
+    def to_params(self) -> dict[str, str | int]:
+        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
-    def __structlog__(self) -> dict[str, JsonValue]:
-        return self.model_dump(mode="json", exclude_none=True)
+    def __structlog__(self) -> dict[str, str | int]:
+        return self.to_params()
 
 
-class SymbolQuery(AsterQuery):
-    symbol: Symbol
+class AsterSymbolQuery(AsterQuery):
+    symbol: AsterSymbol
 
 
 class AsterBody(BaseModel):
@@ -42,8 +52,8 @@ class AsterBody(BaseModel):
     def to_data(self) -> dict[str, str | int]:
         return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
-    def __structlog__(self) -> dict[str, JsonValue]:
-        return self.model_dump(mode="json", exclude_none=True)
+    def __structlog__(self) -> dict[str, str | int]:
+        return self.to_data()
 
 
 class AsterResponse(BaseModel):
@@ -66,18 +76,28 @@ class AsterResponse(BaseModel):
                 return value
 
 
-class Kline(AsterResponse):
-    open_time_milliseconds: TimestampMilliseconds = Field(alias="t")
-    close_time_milliseconds: TimestampMilliseconds = Field(alias="T")
-    open: PositiveAmount = Field(alias="o")
-    high: PositiveAmount = Field(alias="h")
-    low: PositiveAmount = Field(alias="l")
-    close: PositiveAmount = Field(alias="c")
-    volume: NonNegativeAmount = Field(alias="v")
-    quote_volume: NonNegativeAmount = Field(alias="q")
+class AsterSymbolResponse(AsterResponse):
+    symbol: AsterSymbol
+
+    @model_validator(mode="after")
+    def validate_symbol(self, info: ValidationInfo) -> Self:
+        if info.context is not None and self.symbol != info.context.symbol:
+            raise ValueError("The response belongs to another symbol")
+        return self
+
+
+class AsterKline(AsterResponse):
+    open_time_milliseconds: AsterTimestampMilliseconds = Field(alias="t")
+    close_time_milliseconds: AsterTimestampMilliseconds = Field(alias="T")
+    open: AsterPositiveAmount = Field(alias="o")
+    high: AsterPositiveAmount = Field(alias="h")
+    low: AsterPositiveAmount = Field(alias="l")
+    close: AsterPositiveAmount = Field(alias="c")
+    volume: AsterNonNegativeAmount = Field(alias="v")
+    quote_volume: AsterNonNegativeAmount = Field(alias="q")
     trade_count: StrictInt = Field(alias="n", ge=0)
-    taker_buy_volume: NonNegativeAmount = Field(alias="V")
-    taker_buy_quote_volume: NonNegativeAmount = Field(alias="Q")
+    taker_buy_volume: AsterNonNegativeAmount = Field(alias="V")
+    taker_buy_quote_volume: AsterNonNegativeAmount = Field(alias="Q")
 
     @model_validator(mode="after")
     def validate_bar(self) -> Self:

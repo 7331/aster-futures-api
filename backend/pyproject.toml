@@ -106,19 +106,19 @@ name = "Only the root service composes endpoints"
 type = "layers"
 containers = ["aster_futures_api"]
 layers = [
-    "lifespan",
     "service",
-    "market | orders | streams | account.service",
-    "account.authentication",
-    "account.models",
-    "models | enums",
+    "market | orders | streams | account",
+    "client",
+    "authentication",
+    "models | enums | configuration",
 ]
 
 [[tool.importlinter.contracts]]
-name = "Models do not import services, signing or WebSocket connections"
+name = "Models are independent of transports and services"
 type = "forbidden"
 source_modules = ["aster_futures_api.models", "aster_futures_api.*.models"]
 forbidden_modules = [
-    "websockets", "eth_account",
-    "aster_futures_api.service", "aster_futures_api.*.service", "aster_futures_api.account.authentication",
+    "httpx", "httpx_retries", "websockets", "eth_account",
+    "aster_futures_api.service", "aster_futures_api.*.service", "aster_futures_api.authentication",
+    "aster_futures_api.client", "aster_futures_api.streams.client",
 ]

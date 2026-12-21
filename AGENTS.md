@@ -2,7 +2,7 @@
 
 Use Python 3.15 or later. Read [the design guide](BACKEND-API.md) before changing an interface.
 
-This is a library. Keep the root service small, the package markers empty and the endpoint groups one directory deep. A domain owns its `service.py`, `models.py` and any domain-specific `enums.py`. Account signing belongs in `account/authentication.py`. Keep connection defaults with the service that uses them. Applications own command entry points, wallet files, caches, rate limits, strategy decisions, order reconciliation, persistence and structlog configuration.
+This is a library. Keep the root service small, the package markers empty and the endpoint groups one directory deep. A domain owns its `service.py`, `models.py` and any domain-specific `enums.py`. Keep signing in `authentication.py`, connection settings in `configuration.py` and the HTTPX factory in `client.py`. WebSockets have their own client and service in `streams/`. Applications own command entry points, wallet files, caches, rate limits, strategy decisions, order reconciliation, persistence and structlog configuration.
 
 Use one HTTPX client per session. Each REST method makes one direct request, calls `response.raise_for_status()`, validates the response and logs success once. Propagate HTTPX exceptions. Retry only transient public reads. An uncertain submission must preserve the original order identity and signing time. Never log credentials, signatures or signed parameters. Run checks without account access or real orders.
 
