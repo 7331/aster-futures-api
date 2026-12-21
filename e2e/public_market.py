@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from decimal import Decimal
 
 from aster_futures_api.client import open_httpx_client
 from aster_futures_api.enums import KlineInterval
@@ -35,7 +36,7 @@ async def read_market() -> None:
         market = MarketAPI(httpx_client=client)
         server_time_milliseconds = await market.fetch_server_time()
         async with asyncio.TaskGroup() as group:
-            price_ticker = group.create_task(market.fetch_price(symbol=" btcusdt "))
+            price_ticker = group.create_task(market.fetch_price(symbol=symbol))
             mark_price = group.create_task(market.fetch_mark_price(symbol=symbol))
             book_ticker = group.create_task(market.fetch_book_ticker(symbol=symbol))
             order_book = group.create_task(
@@ -101,14 +102,16 @@ async def read_market() -> None:
             or not mark_price_klines.result()
         ):
             raise RuntimeError("Expected recent trades, funding and bars")
-        next_aggregate_trade_id = aggregate_trades.result()[-1].aggregate_id + 1
+        next_aggregate_trade_id = aggregate_trades.result()[-1].aggregate_trade_id + 1
         next_aggregate_trades = await market.fetch_aggregate_trades(
             query=AggregateTradesFromIdQuery(symbol=symbol, from_aggregate_trade_id=next_aggregate_trade_id, limit=2)
         )
-        if next_aggregate_trades and next_aggregate_trades[0].aggregate_id < next_aggregate_trade_id:
+        if next_aggregate_trades and next_aggregate_trades[0].aggregate_trade_id < next_aggregate_trade_id:
             raise RuntimeError("Unexpected trade pagination")
-        tick_size = next(row.tick_size for row in listing.filters if row.filter_type == "PRICE_FILTER")
-        if tick_size is None or tick_size <= 0 or price_ticker.result().price % tick_size:
+        tick_size = Decimal(
+            str(next(row["tickSize"] for row in listing.filters if row["filterType"] == "PRICE_FILTER"))
+        )
+        if tick_size <= 0 or price_ticker.result().price % tick_size:
             raise RuntimeError("Price does not match the listed tick")
         async with asyncio.TaskGroup() as group:
             mark_price_update = group.create_task(read_update(streams.stream_mark_price(symbol=symbol)))

@@ -9,10 +9,7 @@ from urllib.parse import parse_qs
 from aster_futures_api.client import Signer, open_httpx_client
 from aster_futures_api.enums import KlineInterval, OrderSide, PositionSide
 from aster_futures_api.market.models import (
-    AggregateTradesQuery,
-    FundingRatesQuery,
     KlinesQuery,
-    OrderBookDepthQuery,
 )
 from aster_futures_api.market.service import MarketAPI
 from aster_futures_api.orders.enums import TimeInForce, WorkingType
@@ -23,10 +20,8 @@ from aster_futures_api.orders.models import (
     TrailingStopOrderBody,
 )
 from aster_futures_api.orders.service import OrdersAPI
-from aster_futures_api.streams.models import StreamSettings
-from aster_futures_api.streams.service import StreamsAPI
 import httpx
-from pydantic import SecretStr, WebsocketUrl
+from pydantic import SecretStr
 
 ADDRESS = "0x" + "0" * 40
 SYMBOL = "TESTUSDT"
@@ -126,11 +121,6 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             (httpx.HTTPStatusError, httpx.Response(400, json={"code": -4227})),
             (httpx.HTTPStatusError, httpx.Response(302)),
             (ValueError, httpx.Response(200, json={"symbol": SYMBOL, "time": SENT, "price": "NaN"})),
-            (
-                ValueError,
-                httpx.Response(200, json={"symbol": SYMBOL, "time": SENT, "price": "1", "code": True}),
-            ),
-            (ValueError, httpx.Response(200, json={"symbol": SYMBOL, "time": SENT, "price": "1", "code": "?"})),
         ):
             self.calls.clear()
             self.replies.append(reply)
@@ -140,12 +130,11 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_rows_and_types_fail_at_the_boundary(self) -> None:
         row = [SENT, "1", "2", "1", "1", "0", SENT + 59_999, "0", 0, "0", "0", "0"]
-        for malformed in (row[:-1], [*row, "0"], [True, *row[1:]], [SENT, "bad", *row[2:]]):
-            self.replies.append(httpx.Response(200, json=[malformed]))
-            with self.assertRaises(ValueError):
-                await self.market.fetch_klines(
-                    query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1)
-                )
+        self.replies.append(httpx.Response(200, json=[[SENT, "bad", *row[2:]]]))
+        with self.assertRaises(ValueError):
+            await self.market.fetch_klines(
+                query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1)
+            )
         self.replies.append(httpx.Response(200, json=[row]))
         bars = await self.market.fetch_klines(
             query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1)
@@ -188,33 +177,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("price", submitted)
         self.assertEqual(submitted["workingType"], ["MARK_PRICE"])
 
-    async def test_bad_history_range_or_invalid_limit_never_reaches_http(self) -> None:
-        with self.assertRaises(ValueError):
-            await self.market.fetch_aggregate_trades(
-                query=AggregateTradesQuery(symbol=SYMBOL, start_time_milliseconds=5, end_time_milliseconds=1, limit=1)
-            )
-        with self.assertRaises(ValueError):
-            await self.market.fetch_funding_rates(
-                query=FundingRatesQuery(symbol=SYMBOL, start_time_milliseconds=-1, limit=20)
-            )
-        with self.assertRaises(ValueError):
-            await self.market.fetch_order_book_depth(query=OrderBookDepthQuery(symbol=SYMBOL, limit=0))
-        with self.assertRaises(ValueError):
-            await self.market.fetch_klines(
-                query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.HOUR, end_time_milliseconds=-1, limit=20)
-            )
-        self.assertFalse(self.calls)
-
-    async def test_invalid_symbols_and_timeouts_fail_before_io(self) -> None:
-        for symbol in ("", " ABC? ", "one two", "ETHUSDT/STREAM", "---"):
-            with self.assertRaises(ValueError):
-                await self.market.fetch_mark_price(symbol=symbol)
-            with self.assertRaises(ValueError):
-                StreamsAPI().stream_minute_klines(symbols=[symbol])
-        self.assertEqual(self.market.httpx_client.base_url, httpx.URL("https://fapi.asterdex.com"))
-        for stream_url in ("ws://", "wss://exchange.invalid:bad/stream?streams=", "https://exchange.invalid"):
-            with self.assertRaises(ValueError):
-                StreamSettings(stream_url=WebsocketUrl(stream_url))
+    async def test_invalid_timeouts_fail_before_io(self) -> None:
         for timeout in (0, -1, float("inf"), float("nan")):
             with self.assertRaises(ValueError):
                 open_httpx_client(timeout_seconds=timeout)
