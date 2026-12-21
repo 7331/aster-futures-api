@@ -10,9 +10,9 @@ from aster_futures_api.client import Signer, open_httpx_client
 from aster_futures_api.enums import KlineInterval, OrderSide, PositionSide
 from aster_futures_api.market.models import (
     AggregateTradesQuery,
-    DepthQuery,
     FundingRatesQuery,
     KlinesQuery,
+    OrderBookDepthQuery,
 )
 from aster_futures_api.market.service import MarketAPI
 from aster_futures_api.orders.enums import TimeInForce, WorkingType
@@ -198,7 +198,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
                 query=FundingRatesQuery(symbol=SYMBOL, start_time_milliseconds=-1, limit=20)
             )
         with self.assertRaises(ValueError):
-            await self.market.fetch_order_book_depth(query=DepthQuery(symbol=SYMBOL, limit=0))
+            await self.market.fetch_order_book_depth(query=OrderBookDepthQuery(symbol=SYMBOL, limit=0))
         with self.assertRaises(ValueError):
             await self.market.fetch_klines(
                 query=KlinesQuery(symbol=SYMBOL, interval=KlineInterval.HOUR, end_time_milliseconds=-1, limit=20)
@@ -208,7 +208,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_symbols_and_timeouts_fail_before_io(self) -> None:
         for symbol in ("", " ABC? ", "one two", "ETHUSDT/STREAM", "---"):
             with self.assertRaises(ValueError):
-                await self.market.fetch_mark(symbol=symbol)
+                await self.market.fetch_mark_price(symbol=symbol)
             with self.assertRaises(ValueError):
                 StreamsAPI().stream_minute_klines(symbols=[symbol])
         self.assertEqual(self.market.httpx_client.base_url, httpx.URL("https://fapi.asterdex.com"))

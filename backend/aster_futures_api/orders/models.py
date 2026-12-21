@@ -4,23 +4,25 @@ from typing import Literal
 from pydantic import Field, PositiveInt, StrictBool, StrictInt, field_serializer
 
 from aster_futures_api.enums import OrderSide, OrderStatus, OrderType, PositionSide
-from aster_futures_api.models import Parameters, Response, Symbol
+from aster_futures_api.models import AsterModel, Symbol, SymbolQuery
 from aster_futures_api.orders.enums import TimeInForce, WorkingType
 
 
-class OrderQuery(Parameters):
+class OrderQuery(SymbolQuery):
     order_id: PositiveInt
 
 
-class ClientOrderQuery(Parameters):
+class ClientOrderQuery(SymbolQuery):
     client_order_id: str = Field(pattern=r"^[.A-Za-z:/0-9_-]{1,36}$", serialization_alias="origClientOrderId")
 
 
-class CancelOrderBody(Parameters):
+class CancelOrderBody(AsterModel, extra="forbid", strict=True, frozen=True):
+    symbol: Symbol
     order_id: PositiveInt
 
 
-class OrderBody(Parameters):
+class OrderBody(AsterModel, extra="forbid", strict=True, frozen=True):
+    symbol: Symbol
     client_order_id: str = Field(pattern=r"^[.A-Za-z:/0-9_-]{1,36}$", serialization_alias="newClientOrderId")
     side: OrderSide
     position_side: PositionSide
@@ -57,14 +59,14 @@ class TrailingStopOrderBody(OrderBody):
 type NewOrder = MarketOrderBody | LimitOrderBody | TrailingStopOrderBody
 
 
-class CanceledOrder(Response):
+class CanceledOrder(AsterModel):
     symbol: Symbol
     order_id: StrictInt = Field(gt=0)
     client_order_id: str = Field(min_length=1)
     status: Literal[OrderStatus.CANCELED]
 
 
-class OpenOrder(Response):
+class OpenOrder(AsterModel):
     symbol: Symbol
     order_id: StrictInt = Field(gt=0)
     client_order_id: str = Field(min_length=1)
@@ -78,7 +80,7 @@ class OpenOrder(Response):
     close_position: StrictBool
 
 
-class Order(Response):
+class Order(AsterModel):
     symbol: Symbol
     order_id: StrictInt = Field(gt=0)
     client_order_id: str = Field(min_length=1)

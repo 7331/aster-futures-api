@@ -1,7 +1,7 @@
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 
-from pydantic import validate_call
+from pydantic import TypeAdapter
 
 from aster_futures_api.models import Symbol
 from aster_futures_api.streams.client import StreamClient, Subscription
@@ -28,8 +28,8 @@ class StreamsAPI:
     async def aclose(self) -> None:
         await self.client.aclose()
 
-    @validate_call
-    def stream_mark_price(self, *, symbol: Symbol) -> AsyncGenerator[MarkPriceUpdate]:
+    def stream_mark_price(self, *, symbol: str) -> AsyncGenerator[MarkPriceUpdate]:
+        symbol = TypeAdapter(Symbol).validate_python(symbol)
         channel = f"{symbol.lower()}@markPrice@1s"
         subscription = Subscription(
             client=self.client, channels=(channel,), label="mark", idle_seconds=self.configuration.mark_timeout_seconds
@@ -66,8 +66,8 @@ class StreamsAPI:
         subscription = Subscription(client=self.client, channels=("!forceOrder@arr",), label="liquidation")
         return subscription.stream_updates(LiquidationEvent.model_validate)
 
-    @validate_call
-    def stream_minute_klines(self, *, symbols: Sequence[Symbol]) -> AsyncGenerator[KlineEvent]:
+    def stream_minute_klines(self, *, symbols: Sequence[str]) -> AsyncGenerator[KlineEvent]:
+        symbols = TypeAdapter(list[Symbol]).validate_python(symbols)
         if not symbols:
             raise ValueError("A minute candle subscription needs at least one symbol")
         channels = tuple(dict.fromkeys(f"{symbol.lower()}@kline_1m" for symbol in symbols))

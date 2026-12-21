@@ -13,7 +13,7 @@ from pydantic import (
 )
 
 from aster_futures_api.enums import KlineInterval, OrderSide, OrderStatus, OrderType
-from aster_futures_api.models import Kline, Symbol
+from aster_futures_api.models import AsterModel, Kline, Symbol
 from aster_futures_api.streams.enums import StreamEventKind
 
 
@@ -38,9 +38,7 @@ class StreamEvent(BaseModel):
     dropped: int = 0
 
 
-class MarketUpdate(BaseModel):
-    model_config = ConfigDict(validate_by_name=True, frozen=True, allow_inf_nan=False)
-
+class MarketUpdate(AsterModel, frozen=True):
     event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
     symbol: Symbol = Field(validation_alias="s")
 
@@ -57,7 +55,7 @@ class MarkPriceUpdate(MarketUpdate):
         return None if value == "" else value
 
 
-class LiquidationOrder(BaseModel):
+class LiquidationOrder(AsterModel):
     symbol: Symbol = Field(validation_alias="s")
     side: OrderSide = Field(validation_alias="S")
     order_type: OrderType = Field(validation_alias="o")
@@ -69,7 +67,7 @@ class LiquidationOrder(BaseModel):
     trade_time_milliseconds: StrictInt = Field(validation_alias="T", gt=0)
 
 
-class LiquidationEvent(BaseModel):
+class LiquidationEvent(AsterModel):
     event_time_milliseconds: StrictInt = Field(validation_alias="E", gt=0)
     order: LiquidationOrder = Field(validation_alias="o")
 

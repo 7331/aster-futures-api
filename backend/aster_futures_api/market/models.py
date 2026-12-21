@@ -4,14 +4,14 @@ from typing import Annotated, Self
 from pydantic import Field, PositiveInt, StrictInt, model_validator
 
 from aster_futures_api.enums import KlineInterval
-from aster_futures_api.models import Parameters, Response, Symbol
+from aster_futures_api.models import AsterModel, Symbol, SymbolQuery
 
 
-class DepthQuery(Parameters):
+class OrderBookDepthQuery(SymbolQuery):
     limit: PositiveInt
 
 
-class AggregateTradesQuery(Parameters):
+class AggregateTradesQuery(SymbolQuery):
     start_time_milliseconds: int = Field(ge=0, serialization_alias="startTime")
     end_time_milliseconds: int = Field(ge=0, serialization_alias="endTime")
     limit: PositiveInt
@@ -23,35 +23,35 @@ class AggregateTradesQuery(Parameters):
         return self
 
 
-class AggregateTradesPage(Parameters):
-    aggregate_id: int = Field(ge=0, serialization_alias="fromId")
+class AggregateTradesFromIdQuery(SymbolQuery):
+    from_aggregate_trade_id: int = Field(ge=0, serialization_alias="fromId")
     limit: PositiveInt
 
 
-class KlinesQuery(Parameters):
+class KlinesQuery(SymbolQuery):
     interval: KlineInterval
     end_time_milliseconds: int = Field(ge=0, serialization_alias="endTime")
     limit: PositiveInt
 
 
-class MarkPriceKlinesQuery(Parameters):
+class MarkPriceKlinesQuery(SymbolQuery):
     interval: KlineInterval
     start_time_milliseconds: int = Field(ge=0, serialization_alias="startTime")
     limit: PositiveInt
 
 
-class FundingRatesQuery(Parameters):
+class FundingRatesQuery(SymbolQuery):
     start_time_milliseconds: int = Field(ge=0, serialization_alias="startTime")
     limit: PositiveInt
 
 
-class PriceTicker(Response, strict=True):
+class PriceTicker(AsterModel, strict=True, extra="forbid"):
     symbol: Symbol
     price: Decimal = Field(gt=0)
     time_milliseconds: int = Field(alias="time", gt=0)
 
 
-class MarkPrice(Response, strict=True):
+class MarkPrice(AsterModel, strict=True):
     symbol: Symbol
     mark_price: Decimal = Field(gt=0)
     index_price: Decimal = Field(ge=0)
@@ -60,7 +60,7 @@ class MarkPrice(Response, strict=True):
     time_milliseconds: int = Field(alias="time", gt=0)
 
 
-class BookTicker(Response, strict=True):
+class BookTicker(AsterModel, strict=True):
     symbol: Symbol
     bid_price: Decimal = Field(ge=0)
     bid_quantity: Decimal = Field(alias="bidQty", ge=0)
@@ -72,14 +72,14 @@ class BookTicker(Response, strict=True):
 type PriceLevel = tuple[Annotated[Decimal, Field(gt=0)], Annotated[Decimal, Field(ge=0)]]
 
 
-class OrderBook(Response, strict=True):
+class OrderBook(AsterModel, strict=True):
     event_time_milliseconds: int = Field(alias="E", gt=0)
     transaction_time_milliseconds: int = Field(alias="T", gt=0)
     bids: tuple[PriceLevel, ...]
     asks: tuple[PriceLevel, ...]
 
 
-class AggregateTrade(Response, strict=True):
+class AggregateTrade(AsterModel, strict=True):
     aggregate_id: int = Field(alias="a", ge=0)
     time_milliseconds: int = Field(alias="T", gt=0)
     price: Decimal = Field(alias="p", gt=0)
@@ -87,13 +87,13 @@ class AggregateTrade(Response, strict=True):
     buyer_is_maker: bool = Field(alias="m")
 
 
-class FundingRate(Response, strict=True):
+class FundingRate(AsterModel, strict=True):
     symbol: Symbol
     funding_rate: Decimal
     funding_time_milliseconds: int = Field(alias="fundingTime", gt=0)
 
 
-class SymbolFilter(Response):
+class SymbolFilter(AsterModel):
     filter_type: str = Field(min_length=1)
     tick_size: Decimal | None = None
     minimum_price: Decimal | None = Field(None, alias="minPrice")
@@ -106,7 +106,7 @@ class SymbolFilter(Response):
     multiplier_down: Decimal | None = None
 
 
-class Contract(Response):
+class Contract(AsterModel):
     symbol: Symbol
     status: str
     contract_type: str
@@ -120,7 +120,7 @@ class Contract(Response):
     filters: tuple[SymbolFilter, ...] = ()
 
 
-class ExchangeInformation(Response):
+class ExchangeInformation(AsterModel):
     symbols: tuple[Contract, ...] = Field(min_length=1)
     timezone: str | None = None
     server_time_milliseconds: StrictInt | None = Field(None, alias="serverTime", gt=0)

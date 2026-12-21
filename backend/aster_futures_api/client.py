@@ -18,13 +18,13 @@ class Signer:
         now_microseconds = round(datetime.now(UTC).timestamp() * 1_000_000)
         return max(now_microseconds, self.last_nonce_microseconds + 1)
 
-    def sign(self, parameters: httpx.QueryParams) -> bytes:
-        nonce = int(parameters.get("nonce", self.next_nonce_microseconds()))
+    def sign(self, request_fields: httpx.QueryParams) -> bytes:
+        nonce = int(request_fields.get("nonce", self.next_nonce_microseconds()))
         if nonce <= self.last_nonce_microseconds:
             raise ValueError("The order nonce must be newer than the previous request")
         self.last_nonce_microseconds = nonce
-        fields = {**parameters, "user": self.user_address, "signer": self.account.address, "nonce": nonce}
-        message = urlencode(sorted(fields.items()))
+        signing_fields = {**request_fields, "user": self.user_address, "signer": self.account.address, "nonce": nonce}
+        encoded_message = urlencode(sorted(signing_fields.items()))
         signed_message = self.account.sign_typed_data(
             domain_data={
                 "name": "AsterSignTransaction",
@@ -33,21 +33,25 @@ class Signer:
                 "verifyingContract": "0x0000000000000000000000000000000000000000",
             },
             message_types={"Message": [{"name": "msg", "type": "string"}]},
-            message_data={"msg": message},
+            message_data={"msg": encoded_message},
         )
-        return f"{message}&signature={signed_message.signature.to_0x_hex()}".encode("ascii")
+        return f"{encoded_message}&signature={signed_message.signature.to_0x_hex()}".encode("ascii")
 
     def __call__(self, request: httpx.Request) -> httpx.Request:
         if not str(request.url).startswith("https://fapi.asterdex.com/fapi/v3/"):
             return request
         if request.method == "GET":
-            query = self.sign(request.url.params)
-            request.extensions["target"] = request.url.copy_with(query=query).raw_path
+            signed_query = self.sign(request.url.params)
+            request.extensions["target"] = request.url.copy_with(query=signed_query).raw_path
             return request
-        form = self.sign(httpx.QueryParams(request.content))
+        signed_form = self.sign(httpx.QueryParams(request.content))
         request.headers.pop("Content-Length", None)
         return httpx.Request(
-            method=request.method, url=request.url, headers=request.headers, content=form, extensions=request.extensions
+            method=request.method,
+            url=request.url,
+            headers=request.headers,
+            content=signed_form,
+            extensions=request.extensions,
         )
 
 

@@ -10,15 +10,15 @@ Use `uv add --editable ../aster-futures-api/backend` from a neighboring Python p
 from decimal import Decimal
 
 from aster_futures_api.client import open_httpx_client
-from aster_futures_api.market.models import DepthQuery
+from aster_futures_api.market.models import OrderBookDepthQuery
 from aster_futures_api.market.service import MarketAPI
 
 
 async def best_bid(symbol: str) -> Decimal:
     async with open_httpx_client() as httpx_client:
         market = MarketAPI(httpx_client=httpx_client)
-        depth = await market.fetch_order_book_depth(query=DepthQuery(symbol=symbol, limit=5))
-        return depth.bids[0][0]
+        order_book = await market.fetch_order_book_depth(query=OrderBookDepthQuery(symbol=symbol, limit=5))
+        return order_book.bids[0][0]
 ```
 
 Open the HTTPX client once for the lifetime of your application and pass it to the services you use. Keep market data on a public client. Account and order services share a signed client.
@@ -27,10 +27,12 @@ Open the HTTPX client once for the lifetime of your application and pass it to t
 | --- | --- |
 | [market](backend/aster_futures_api/market/service.py) | Prices, marks, book tickers, depth, time, listings, aggregate trades, funding and candles |
 | [streams](backend/aster_futures_api/streams/service.py) | One or all marks, best bids and asks, minute candles and liquidations |
-| [account](backend/aster_futures_api/account/service.py) | Balances, positions, trades, commission rates, leverage brackets, margin type and leverage |
+| [account](backend/aster_futures_api/account/service.py) | Balances, positions, account fills, commission rates, leverage brackets, margin type and leverage |
 | [orders](backend/aster_futures_api/orders/service.py) | Place, fetch by exchange or client ID, list open orders and cancel |
 
 Simple lookups accept keywords such as `await market.fetch_price(symbol="BTCUSDT")`. Use `query=` for multi-field reads and `body=` for writes. Each method returns one reply or one page. Prices and quantities use `Decimal`.
+
+Use `market.fetch_mark_price(symbol="BTCUSDT")` for the mark price and `market.fetch_book_ticker(symbol="BTCUSDT")` for the best bid and ask. For public market activity, use `market.fetch_aggregate_trades(query=...)`. For your account's fills, use `account.fetch_user_trades(query=UserTradesQuery(symbol="BTCUSDT", limit=50))`.
 
 `fetch_exchange_information()` returns the exchange's listings and their filters. Check the filters for the contract you select before sizing an order. Applications own the rounding rules, exposure limits and treatment of missing filters.
 
@@ -82,7 +84,7 @@ Your application supplies the wallet address and the agent's private key. Use a 
 
 ## Failures and retries
 
-Each REST method calls `response.raise_for_status()`. A non-success status raises `httpx.HTTPStatusError` with the original response and headers. Pydantic checks the response fields. The application must compare symbols, IDs, times, quantities and execution terms with its own records before acting. Configure structlog in the application.
+Each REST method calls `http_response.raise_for_status()`. A non-success status raises `httpx.HTTPStatusError` with the original response and headers. Pydantic checks the response fields. The application must compare symbols, IDs, times, quantities and execution terms with its own records before acting. Configure structlog in the application.
 
 The public client retries transient GET failures up to three times after the first attempt. It surfaces 418 and 429 responses immediately. The signed client sends each request once.
 
@@ -94,7 +96,9 @@ Use `orders.fetch_order(query=ClientOrderQuery(symbol=symbol, client_order_id=cl
 
 Replace the root `AsterAPI` with the services you use. Import them from the domain modules linked above. The client factory takes `timeout_seconds` and an optional `signer`. The V3 origin is fixed. WebSocket settings live in `streams.models.StreamSettings`.
 
-Models and enums have short names such as `DepthQuery`, `PositionSide` and `LimitOrderBody`. Use `OrderQuery` or `ClientOrderQuery` with `fetch_order`. It returns an `Order`, as does `place_order`. Require a creation time when reconciling a lookup. `fetch_server_time()` returns milliseconds as an integer. To page through aggregate trades, start with `AggregateTradesQuery` for a time interval and continue with `AggregateTradesPage` for a trade ID.
+Use `OrderQuery` or `ClientOrderQuery` with `fetch_order`. It returns an `Order`, as does `place_order`. Require a creation time when reconciling a lookup. `fetch_server_time()` returns milliseconds as an integer.
+
+Import `UserTradesQuery` from `account.models`. Import `OrderBookDepthQuery`, `AggregateTradesQuery` and `AggregateTradesFromIdQuery` from `market.models`. For aggregate trades, start with a time interval and continue with `AggregateTradesFromIdQuery(symbol=symbol, from_aggregate_trade_id=last_trade.aggregate_id + 1, limit=100)`.
 
 ## Development
 

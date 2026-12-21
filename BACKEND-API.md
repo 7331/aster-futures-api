@@ -4,9 +4,9 @@ The application opens the HTTPX clients and constructs just the services it need
 
 ## Adding an endpoint
 
-1. Put queries, form bodies and replies in the domain's `models.py`. [Parameters and Response](backend/aster_futures_api/models.py) provide the shared field names and serialization rules. Use explicit aliases for exchange abbreviations and include the unit in timestamp names.
-2. Add a keyword-only method in the domain's `service.py`. Pass a single symbol directly. For grouped fields use `params=query.to_params()` or `data=body.to_params()`. Call `response.raise_for_status()` and parse `response.content` with `model_validate_json` or `TypeAdapter.validate_json`.
-3. Log one successful result through structlog. Keep HTTPX exceptions intact. Exclude credentials, signatures and signed parameters from logs.
+1. Define the query, form body and reply in the domain's `models.py`. [AsterModel](backend/aster_futures_api/models.py) maps Python names to camelCase. Declare exchange abbreviations on the relevant field. Reject unknown request fields so a misspelled key cannot reach the exchange.
+2. Make one HTTPX call in the domain's `service.py`. Use `SymbolQuery` for a required symbol and `OptionalSymbolQuery` when omitting the symbol requests all contracts. Serialize the model at the call with `model_dump(mode="json", by_alias=True, exclude_none=True)`. Use `params=` for a query and `data=` for a form. Keep order defaults such as `nonceWindow` in the form.
+3. Call `http_response.raise_for_status()` and parse `http_response.content` with `model_validate_json` or `TypeAdapter.validate_json`. Log one successful result through structlog using named fields such as the symbol and order ID. Keep HTTPX exceptions intact. Exclude credentials, signatures and signed parameters from logs.
 4. Keep application decisions in the caller, including how to handle a mismatched order, how to size an entry and whether a quote is fresh enough to act on.
 
 ## Transport

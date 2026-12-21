@@ -1,45 +1,24 @@
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, alias_generators, model_validator
 
 type Symbol = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[\w-]*[^\W_][\w-]*$")]
 
 
-class Parameters(BaseModel):
-    model_config = ConfigDict(
-        alias_generator=alias_generators.to_camel,
-        validate_by_name=True,
-        extra="forbid",
-        strict=True,
-        frozen=True,
-        allow_inf_nan=False,
-    )
+class AsterModel(BaseModel):
+    model_config = ConfigDict(alias_generator=alias_generators.to_camel, validate_by_name=True, extra="allow")
 
+
+class SymbolQuery(AsterModel, extra="forbid", strict=True):
     symbol: Symbol
 
-    def to_params(self) -> dict[str, str | int]:
-        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
-    def __structlog__(self) -> dict[str, str | int]:
-        return self.to_params()
+class OptionalSymbolQuery(AsterModel, extra="forbid"):
+    symbol: Symbol | None = None
 
 
-class Response(BaseModel):
-    model_config = ConfigDict(
-        alias_generator=alias_generators.to_camel,
-        validate_by_name=True,
-        extra="allow",
-        frozen=True,
-        allow_inf_nan=False,
-        hide_input_in_errors=True,
-    )
-
-    code: Literal[200, "200"] | None = Field(None, exclude=True, repr=False)
-
-
-class Kline(BaseModel):
-    model_config = ConfigDict(validate_by_name=True, frozen=True, allow_inf_nan=False)
+class Kline(AsterModel, frozen=True):
     open_time_milliseconds: StrictInt = Field(validation_alias="t", gt=0)
     open: Decimal = Field(validation_alias="o", gt=0)
     high: Decimal = Field(validation_alias="h", gt=0)
