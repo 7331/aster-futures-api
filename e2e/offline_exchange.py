@@ -17,6 +17,7 @@ from aster_futures_api.orders.models import (
     CancelOrderBody,
     LimitOrderBody,
     OrderQuery,
+    StopMarketOrderBody,
     TrailingStopOrderBody,
 )
 from aster_futures_api.orders.service import OrdersAPI
@@ -176,6 +177,42 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("activationPrice", submitted)
         self.assertNotIn("price", submitted)
         self.assertEqual(submitted["workingType"], ["MARK_PRICE"])
+
+    async def test_stop_market_orders_preserve_wire_names_and_stop_price(self) -> None:
+        self.replies.append(
+            order_reply(
+                status="NEW",
+                executedQty="0",
+                avgPrice="0",
+                side="SELL",
+                time=None,
+                origQty="0.2",
+                type="STOP_MARKET",
+                price="0",
+                stopPrice="100.79",
+                timeInForce="GTC",
+                workingType="CONTRACT_PRICE",
+            )
+        )
+        placed = await self.orders.place_order(
+            body=StopMarketOrderBody(
+                symbol=SYMBOL,
+                client_order_id=ORDER.client_order_id,
+                side=OrderSide.SELL,
+                position_side=PositionSide.LONG,
+                quantity=Decimal("0.2"),
+                stop_price=Decimal("100.79"),
+                working_type=WorkingType.CONTRACT_PRICE,
+            )
+        )
+        submitted = self.queries[0]
+        self.assertEqual(submitted["quantity"], ["0.2"])
+        self.assertEqual(submitted["timeInForce"], ["GTC"])
+        self.assertEqual(submitted["type"], ["STOP_MARKET"])
+        self.assertEqual(submitted["stopPrice"], ["100.79"])
+        self.assertNotIn("price", submitted)
+        self.assertEqual(submitted["workingType"], ["CONTRACT_PRICE"])
+        self.assertEqual(placed.stop_price, Decimal("100.79"))
 
     async def test_invalid_timeouts_fail_before_io(self) -> None:
         for timeout in (0, -1, float("inf"), float("nan")):
