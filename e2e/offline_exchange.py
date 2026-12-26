@@ -1,15 +1,25 @@
 import asyncio
 from collections import deque
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from decimal import Decimal
+from functools import partial
 from secrets import token_hex
 from typing import override
 import unittest
 from urllib.parse import parse_qs
 
+from aster_futures_api.account.enums import MarginType
+from aster_futures_api.account.models import LeverageBody, MarginTypeBody, UserTradesQuery
+from aster_futures_api.account.service import AccountAPI
 from aster_futures_api.client import Signer, open_httpx_client
 from aster_futures_api.enums import KlineInterval, OrderSide, PositionSide
 from aster_futures_api.market.models import (
+    AggregateTradesQuery,
+    FundingRatesQuery,
     KlinesQuery,
+    MarkPriceKlinesQuery,
+    OrderBookDepthQuery,
 )
 from aster_futures_api.market.service import MarketAPI
 from aster_futures_api.orders.enums import TimeInForce, WorkingType
@@ -74,6 +84,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             open_httpx_client(signer=signer, transport=httpx.MockTransport(self.respond))
         )
         self.orders = OrdersAPI(httpx_client=signed_client)
+        self.account = AccountAPI(httpx_client=signed_client)
         self.market = MarketAPI(httpx_client=client)
 
     async def respond(self, request: httpx.Request) -> httpx.Response:
@@ -109,14 +120,65 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         for marker in ("offline-marker", "signature=", "nonce=", "user="):
             self.assertNotIn(marker, repr(rejected.exception) + str(logs.output))
 
-    async def test_a_rejected_order_is_logged_with_its_terms_and_the_reason(self) -> None:
-        self.replies.append(httpx.Response(400, json={"code": -5018, "msg": "maximum notional value limit"}))
-        with capture_logs() as entries, self.assertRaises(httpx.HTTPStatusError):
+    async def test_every_method_logs_the_whole_reply_also_when_aster_rejects_it(self) -> None:
+        trades = AggregateTradesQuery(
+            symbol=SYMBOL, start_time_milliseconds=SENT, end_time_milliseconds=SENT + 1, limit=1
+        )
+        klines = KlinesQuery(symbol=SYMBOL, interval=KlineInterval.MINUTE, end_time_milliseconds=SENT, limit=1)
+        mark_klines = MarkPriceKlinesQuery(
+            symbol=SYMBOL, interval=KlineInterval.MINUTE, start_time_milliseconds=SENT, limit=1
+        )
+        funding = FundingRatesQuery(symbol=SYMBOL, start_time_milliseconds=SENT, limit=1)
+        margin_type = MarginTypeBody(symbol=SYMBOL, margin_type=MarginType.ISOLATED)
+        methods: list[Callable[[], Awaitable[object]]] = [
+            self.orders.fetch_open_orders,
+            partial(self.orders.fetch_order, query=OrderQuery(symbol=SYMBOL, order_id=7)),
+            partial(self.orders.cancel_order, body=CancelOrderBody(symbol=SYMBOL, order_id=7)),
+            partial(self.orders.place_order, body=ORDER),
+            self.account.fetch_balances,
+            self.account.fetch_all_positions,
+            partial(self.account.fetch_positions, symbol=SYMBOL),
+            partial(self.account.fetch_commission_rate, symbol=SYMBOL),
+            self.account.fetch_leverage_brackets,
+            partial(self.account.fetch_user_trades, query=UserTradesQuery(symbol=SYMBOL, limit=1)),
+            partial(self.account.set_margin_type, body=margin_type),
+            partial(self.account.set_leverage, body=LeverageBody(symbol=SYMBOL, leverage=2)),
+            self.market.fetch_server_time,
+            self.market.fetch_exchange_information,
+            partial(self.market.fetch_price, symbol=SYMBOL),
+            partial(self.market.fetch_mark_price, symbol=SYMBOL),
+            partial(self.market.fetch_book_ticker, symbol=SYMBOL),
+            partial(self.market.fetch_order_book_depth, query=OrderBookDepthQuery(symbol=SYMBOL, limit=5)),
+            partial(self.market.fetch_aggregate_trades, query=trades),
+            partial(self.market.fetch_funding_rates, query=funding),
+            partial(self.market.fetch_klines, query=klines),
+            partial(self.market.fetch_mark_price_klines, query=mark_klines),
+        ]
+        names: set[str] = set()
+        for method in methods:
+            for status_code in (200, 400):
+                reply = httpx.Response(
+                    status_code, json={"code": -5018, "msg": "maximum notional value limit " * 2_000}
+                )
+                self.replies.append(reply)
+                with (
+                    capture_logs() as entries,
+                    suppress(httpx.HTTPStatusError, ValueError, KeyError, AttributeError, TypeError),
+                ):
+                    await method()
+                [entry] = entries
+                names.add(entry["event"])
+                with self.subTest(method=entry["event"], status_code=status_code):
+                    self.assertEqual(entry["response"], reply.text)
+                    self.assertNotIn("signature", repr(entry))
+        services = (OrdersAPI, AccountAPI, MarketAPI)
+        self.assertEqual(names, {name for service in services for name in vars(service) if not name.startswith("_")})
+
+    async def test_a_logged_order_shows_its_terms(self) -> None:
+        self.replies.append(order_reply())
+        with capture_logs() as entries:
             await self.orders.place_order(body=ORDER)
-        [entry] = entries
-        self.assertEqual((entry["event"], entry["body"]["quantity"]), ("place_order", "1"))
-        self.assertIn("maximum notional value limit", entry["response"])
-        self.assertNotIn("signature", repr(entry))
+        self.assertEqual((entries[0]["body"]["symbol"], entries[0]["body"]["quantity"]), (ORDER.symbol, "1"))
 
     async def test_transient_public_reads_retry_with_a_bound(self) -> None:
         self.next_failure = httpx.ConnectError("unavailable")

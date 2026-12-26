@@ -34,7 +34,7 @@ class MarketAPI:
 
     async def fetch_exchange_information(self) -> ExchangeInformation:
         http_response = await self.httpx_client.get(url="/fapi/v3/exchangeInfo")
-        logger.info("fetch_exchange_information", response=http_response.text[:1_000])
+        logger.info("fetch_exchange_information", response=http_response.text)
         http_response.raise_for_status()
         return ExchangeInformation.model_validate_json(http_response.content)
 
