@@ -23,6 +23,7 @@ from aster_futures_api.orders.models import (
 from aster_futures_api.orders.service import OrdersAPI
 import httpx
 from pydantic import SecretStr
+from structlog.testing import capture_logs
 
 ADDRESS = "0x" + "0" * 40
 SYMBOL = "TESTUSDT"
@@ -107,6 +108,15 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.queries[1]["signature"][0].startswith("0x"))
         for marker in ("offline-marker", "signature=", "nonce=", "user="):
             self.assertNotIn(marker, repr(rejected.exception) + str(logs.output))
+
+    async def test_a_rejected_order_is_logged_with_its_terms_and_the_reason(self) -> None:
+        self.replies.append(httpx.Response(400, json={"code": -5018, "msg": "maximum notional value limit"}))
+        with capture_logs() as entries, self.assertRaises(httpx.HTTPStatusError):
+            await self.orders.place_order(body=ORDER)
+        [entry] = entries
+        self.assertEqual((entry["event"], entry["body"]["quantity"]), ("place_order", "1"))
+        self.assertIn("maximum notional value limit", entry["response"])
+        self.assertNotIn("signature", repr(entry))
 
     async def test_transient_public_reads_retry_with_a_bound(self) -> None:
         self.next_failure = httpx.ConnectError("unavailable")
