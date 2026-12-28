@@ -148,6 +148,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
             partial(self.market.fetch_price, symbol=SYMBOL),
             partial(self.market.fetch_mark_price, symbol=SYMBOL),
             partial(self.market.fetch_book_ticker, symbol=SYMBOL),
+            partial(self.market.fetch_remaining_openable_notional, symbol=SYMBOL, leverage=2),
             partial(self.market.fetch_order_book_depth, query=OrderBookDepthQuery(symbol=SYMBOL, limit=5)),
             partial(self.market.fetch_aggregate_trades, query=trades),
             partial(self.market.fetch_funding_rates, query=funding),
@@ -173,6 +174,12 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("signature", repr(entry))
         services = (OrdersAPI, AccountAPI, MarketAPI)
         self.assertEqual(names, {name for service in services for name in vars(service) if not name.startswith("_")})
+
+    async def test_remaining_openable_notional_reads_a_full_and_an_unlimited_contract(self) -> None:
+        for value in ("0", "4881548.82560000", "-1"):
+            self.replies.append(httpx.Response(200, json={"remainingOpenableNotionalValue": value}))
+            room = await self.market.fetch_remaining_openable_notional(symbol=SYMBOL, leverage=2)
+            self.assertEqual(room, Decimal(value))
 
     async def test_a_logged_order_shows_its_terms(self) -> None:
         self.replies.append(order_reply())

@@ -32,7 +32,7 @@ Open the HTTPX client once for the lifetime of your application and pass it to t
 
 Simple lookups accept keywords such as `await market.fetch_price(symbol="BTCUSDT")`. Use `query=` for multi-field reads and `body=` for writes. Each method returns one reply or one page. Prices and quantities use `Decimal`.
 
-Use `market.fetch_mark_price(symbol="BTCUSDT")` for the mark price and `market.fetch_book_ticker(symbol="BTCUSDT")` for the best bid and ask. For public market activity, use `market.fetch_aggregate_trades(query=...)`. For your account's fills, use `account.fetch_user_trades(query=UserTradesQuery(symbol="BTCUSDT", limit=50))`.
+Use `market.fetch_mark_price(symbol="BTCUSDT")` for the mark price and `market.fetch_book_ticker(symbol="BTCUSDT")` for the best bid and ask. `market.fetch_remaining_openable_notional(symbol="BTCUSDT", leverage=2)` says how many USDT all traders together can still open at that leverage; `-1` means there is no limit. For public market activity, use `market.fetch_aggregate_trades(query=...)`. For your account's fills, use `account.fetch_user_trades(query=UserTradesQuery(symbol="BTCUSDT", limit=50))`.
 
 `fetch_exchange_information()` returns the exchange's listings and their filters. Check the filters for the contract you select before sizing an order. Applications own the rounding rules, exposure limits and treatment of missing filters.
 

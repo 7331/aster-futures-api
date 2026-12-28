@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import httpx
 import structlog
 
@@ -55,6 +57,15 @@ class MarketAPI:
         logger.info("fetch_book_ticker", symbol=symbol, response=http_response.text)
         http_response.raise_for_status()
         return BookTicker.model_validate_json(http_response.content)
+
+    async def fetch_remaining_openable_notional(self, *, symbol: str, leverage: int) -> Decimal:
+        """Fetch how many USDT all traders together can still open in this contract. -1 means there is no limit."""
+        http_response = await self.httpx_client.get(
+            url="/fapi/v3/remainingOpenableNotionalValue", params={"symbol": symbol, "leverage": leverage}
+        )
+        logger.info("fetch_remaining_openable_notional", symbol=symbol, leverage=leverage, response=http_response.text)
+        http_response.raise_for_status()
+        return Decimal(http_response.json()["remainingOpenableNotionalValue"])
 
     async def fetch_order_book_depth(self, *, query: OrderBookDepthQuery) -> OrderBook:
         http_response = await self.httpx_client.get(url="/fapi/v3/depth", params=query.model_dump(by_alias=True))
