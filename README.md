@@ -32,7 +32,7 @@ Open the HTTPX client once for the lifetime of your application and pass it to t
 
 Simple lookups accept keywords such as `await market.fetch_price(symbol="BTCUSDT")`. Use `query=` for multi-field reads and `body=` for writes. Each method returns one reply or one page. Prices and quantities use `Decimal`.
 
-Use `market.fetch_mark_price(symbol="BTCUSDT")` for the mark price and `market.fetch_book_ticker(symbol="BTCUSDT")` for the best bid and ask. For public market activity, use `market.fetch_aggregate_trades(query=...)`. For your account's fills, use `account.fetch_user_trades(query=UserTradesQuery(symbol="BTCUSDT", limit=50))`.
+Use `market.fetch_mark_price(symbol="BTCUSDT")` for the mark price and `market.fetch_book_ticker(symbol="BTCUSDT")` for the best bid and ask. `market.fetch_remaining_openable_notional(symbol="BTCUSDT", leverage=2)` says how many USDT all traders together can still open at that leverage; `-1` means there is no limit. For public market activity, use `market.fetch_aggregate_trades(query=...)`. For your account's fills, use `account.fetch_user_trades(query=UserTradesQuery(symbol="BTCUSDT", limit=50))`.
 
 `fetch_exchange_information()` returns the exchange's listings and their filters. Check the filters for the contract you select before sizing an order. Applications own the rounding rules, exposure limits and treatment of missing filters.
 
@@ -92,13 +92,21 @@ The public client retries transient GET failures up to three times after the fir
 
 Use `orders.fetch_order(query=ClientOrderQuery(symbol=symbol, client_order_id=client_order_id))` to compare the creation time and returned terms with the saved request. A missing order may appear later. A failed lookup leaves the outcome unknown. A canceled or expired order can include a partial fill. Check the executed quantity and average price before acting.
 
-## Upgrading to 0.5
+## Upgrading to 0.6
+
+Use `OrderQuery(symbol=..., order_id=...)` for both `fetch_order(query=...)` and `cancel_order(body=...)`. It replaces `CancelOrderBody`. Check `order.status in FINAL_ORDER_STATUSES` from `aster_futures_api.enums` for terminal orders. Confirm the executed quantity and average price separately.
+
+Use `AggregateTradesFromIDQuery` for ID pagination. Position replies use `PositionMarginType` with values `cross` and `isolated`. Margin changes still take `MarginType` with values `CROSSED` and `ISOLATED`.
+
+Models ignore unknown fields. `OrdersAPI.place_order` formats prices and quantities in fixed point when building the exchange form. A standalone model dump can use exponent notation. Mark streams return `None` for missing, null or empty funding rates and preserve zero. Convert empty strings in stored prices to `None` before validating them directly.
+
+## Upgrading from versions before 0.5
 
 Replace the root `AsterAPI` with the services you use. Import them from the domain modules linked above. The client factory takes `timeout_seconds` and an optional `signer`. The V3 origin is fixed. WebSocket settings live in `streams.models.StreamSettings`.
 
 Use `OrderQuery` or `ClientOrderQuery` with `fetch_order`. It returns an `Order`, as does `place_order`. Require a creation time when reconciling a lookup. `fetch_server_time()` returns milliseconds as an integer.
 
-Import `UserTradesQuery` from `account.models`. Import `OrderBookDepthQuery`, `AggregateTradesQuery` and `AggregateTradesFromIdQuery` from `market.models`. For aggregate trades, start with a time interval and continue with `AggregateTradesFromIdQuery(symbol=symbol, from_aggregate_trade_id=last_trade.aggregate_trade_id + 1, limit=100)`.
+Import `UserTradesQuery` from `account.models`. Import `OrderBookDepthQuery`, `AggregateTradesQuery` and `AggregateTradesFromIDQuery` from `market.models`. For aggregate trades, start with a time interval and continue with `AggregateTradesFromIDQuery(symbol=symbol, from_aggregate_trade_id=last_trade.aggregate_trade_id + 1, limit=100)`.
 
 ## Development
 

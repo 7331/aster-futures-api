@@ -1,9 +1,11 @@
+from decimal import Decimal
+from enum import StrEnum
+
 import httpx
 import structlog
 
 from aster_futures_api.orders.models import (
     CanceledOrder,
-    CancelOrderBody,
     ClientOrderQuery,
     NewOrder,
     OpenOrder,
@@ -15,37 +17,41 @@ logger = structlog.get_logger(__name__)
 
 
 class OrdersAPI:
+    """Submit orders and read or cancel them through the account's HTTP client."""
+
     def __init__(self, *, httpx_client: httpx.AsyncClient) -> None:
         self.httpx_client = httpx_client
 
     async def fetch_open_orders(self) -> list[OpenOrder]:
         http_response = await self.httpx_client.get(url="/fapi/v3/openOrders")
+        logger.info("fetch_open_orders", response=http_response.text)
         http_response.raise_for_status()
-        open_orders = [OpenOrder.model_validate(open_order) for open_order in http_response.json()]
-        logger.info("open_orders_fetched", count=len(open_orders))
-        return open_orders
+        return [OpenOrder.model_validate(open_order) for open_order in http_response.json()]
 
     async def fetch_order(self, *, query: OrderQuery | ClientOrderQuery) -> Order:
-        http_response = await self.httpx_client.get(url="/fapi/v3/order", params=query.model_dump(by_alias=True))
+        parameters = query.model_dump(by_alias=True)
+        http_response = await self.httpx_client.get(url="/fapi/v3/order", params=parameters)
+        logger.info("fetch_order", query=parameters, response=http_response.text)
         http_response.raise_for_status()
-        order = Order.model_validate_json(http_response.content)
-        logger.info("order_fetched", symbol=order.symbol, order_id=order.order_id)
-        return order
+        return Order.model_validate_json(http_response.content)
 
-    async def cancel_order(self, *, body: CancelOrderBody) -> CanceledOrder:
-        http_response = await self.httpx_client.request(
-            method="DELETE", url="/fapi/v3/order", data=body.model_dump(by_alias=True)
-        )
+    async def cancel_order(self, *, body: OrderQuery) -> CanceledOrder:
+        form = body.model_dump(by_alias=True)
+        http_response = await self.httpx_client.request(method="DELETE", url="/fapi/v3/order", data=form)
+        logger.info("cancel_order", body=form, response=http_response.text)
         http_response.raise_for_status()
-        canceled_order = CanceledOrder.model_validate_json(http_response.content)
-        logger.info("order_canceled", symbol=canceled_order.symbol, order_id=canceled_order.order_id)
-        return canceled_order
+        return CanceledOrder.model_validate_json(http_response.content)
 
     async def place_order(self, *, body: NewOrder) -> Order:
-        http_response = await self.httpx_client.post(
-            url="/fapi/v3/order", data=body.model_dump(mode="json", by_alias=True, exclude_none=True)
-        )
+        form = body.model_dump(by_alias=True, exclude_none=True)
+        # Prices and quantities use fixed point, even when Decimal would print an exponent.
+        for field, value in form.items():
+            match value:
+                case Decimal() if field in {"quantity", "price", "stopPrice", "activationPrice"}:
+                    form[field] = format(value, "f")
+                case Decimal() | StrEnum():
+                    form[field] = str(value)
+        http_response = await self.httpx_client.post(url="/fapi/v3/order", data=form)
+        logger.info("place_order", body=form, response=http_response.text)
         http_response.raise_for_status()
-        order = Order.model_validate_json(http_response.content)
-        logger.info("order_placed", symbol=order.symbol, order_id=order.order_id, status=order.status)
-        return order
+        return Order.model_validate_json(http_response.content)

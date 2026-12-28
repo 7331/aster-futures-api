@@ -1,7 +1,7 @@
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 
-from aster_futures_api.streams.client import StreamClient, Subscription
+from aster_futures_api.streams.client import StreamClient
 from aster_futures_api.streams.models import (
     BookTickerUpdate,
     KlineEvent,
@@ -13,6 +13,8 @@ from aster_futures_api.streams.models import (
 
 
 class StreamsAPI:
+    """Subscribes to live market data. Each iterator opens its own socket on the first read."""
+
     def __init__(
         self,
         *,
@@ -27,15 +29,14 @@ class StreamsAPI:
 
     def stream_mark_price(self, *, symbol: str) -> AsyncGenerator[MarkPriceUpdate]:
         channel = f"{symbol.lower()}@markPrice@1s"
-        subscription = Subscription(
-            client=self.client, channels=(channel,), label="mark", idle_seconds=self.configuration.mark_timeout_seconds
+        subscription = self.client.subscribe(
+            (channel,), label="mark", idle_seconds=self.configuration.mark_timeout_seconds
         )
-        return subscription.stream_updates(MarkPriceUpdate.model_validate)
+        return subscription.stream_updates(subscription.read_mark)
 
     def stream_mark_price_batches(self) -> AsyncGenerator[tuple[MarkPriceUpdate, ...]]:
-        subscription = Subscription(
-            client=self.client,
-            channels=("!markPrice@arr@1s",),
+        subscription = self.client.subscribe(
+            ("!markPrice@arr@1s",),
             label="mark",
             idle_seconds=self.configuration.mark_timeout_seconds,
         )
@@ -50,23 +51,22 @@ class StreamsAPI:
                     yield update
 
     def stream_book_tickers(self) -> AsyncGenerator[BookTickerUpdate]:
-        subscription = Subscription(
-            client=self.client,
-            channels=("!bookTicker",),
+        subscription = self.client.subscribe(
+            ("!bookTicker",),
             label="book_ticker",
             idle_seconds=self.configuration.book_timeout_seconds,
         )
         return subscription.stream_updates(BookTickerUpdate.model_validate)
 
     def stream_liquidations(self) -> AsyncGenerator[LiquidationEvent]:
-        subscription = Subscription(client=self.client, channels=("!forceOrder@arr",), label="liquidation")
+        subscription = self.client.subscribe(("!forceOrder@arr",), label="liquidation")
         return subscription.stream_updates(LiquidationEvent.model_validate)
 
     def stream_minute_klines(self, *, symbols: Sequence[str]) -> AsyncGenerator[KlineEvent]:
         if not symbols:
             raise ValueError("A minute candle subscription needs at least one symbol")
-        channels = tuple(dict.fromkeys(f"{symbol.lower()}@kline_1m" for symbol in symbols))
-        subscription = Subscription(
-            client=self.client, channels=channels, label="kline", idle_seconds=self.configuration.kline_timeout_seconds
+        channels = (f"{symbol.lower()}@kline_1m" for symbol in symbols)
+        subscription = self.client.subscribe(
+            channels, label="kline", idle_seconds=self.configuration.kline_timeout_seconds
         )
         return subscription.stream_updates(KlineEvent.model_validate)

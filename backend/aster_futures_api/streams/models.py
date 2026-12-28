@@ -1,13 +1,13 @@
 from decimal import Decimal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field
 
 from aster_futures_api.enums import KlineInterval, OrderSide, OrderStatus, OrderType
 from aster_futures_api.models import AsterModel
 from aster_futures_api.streams.enums import StreamEventKind
 
 
-class StreamSettings(BaseModel):
+class StreamSettings(AsterModel):
     stream_url: str = "wss://fstream.asterdex.com/stream?streams="
     ping_interval_seconds: int = 15
     open_timeout_seconds: int = 30
@@ -19,7 +19,7 @@ class StreamSettings(BaseModel):
     warning_interval_seconds: int = 600
 
 
-class StreamEvent(BaseModel):
+class StreamEvent(AsterModel):
     stream: str
     channels: tuple[str, ...]
     kind: StreamEventKind
@@ -37,11 +37,6 @@ class MarkPriceUpdate(MarketUpdate):
     index_price: Decimal = Field(alias="i")
     funding_rate: Decimal | None = Field(None, alias="r")
     next_funding_time_milliseconds: int | None = Field(None, alias="T")
-
-    @field_validator("funding_rate", mode="before")
-    @classmethod
-    def read_funding_rate(cls, funding_rate: str) -> str | None:
-        return funding_rate or None
 
 
 class LiquidationOrder(AsterModel):
@@ -89,6 +84,6 @@ class BookTickerUpdate(MarketUpdate):
     ask_quantity: Decimal = Field(alias="A")
 
 
-class StreamMessage(BaseModel):
+class StreamMessage(AsterModel):
     stream: str
     data: object

@@ -1,7 +1,7 @@
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import Field, field_serializer
+from pydantic import Field
 
 from aster_futures_api.enums import OrderSide, OrderStatus, OrderType, PositionSide
 from aster_futures_api.models import AsterModel
@@ -9,6 +9,8 @@ from aster_futures_api.orders.enums import TimeInForce, WorkingType
 
 
 class OrderQuery(AsterModel):
+    """The numeric identity used for both order lookup and cancellation."""
+
     symbol: str
     order_id: int
 
@@ -16,11 +18,6 @@ class OrderQuery(AsterModel):
 class ClientOrderQuery(AsterModel):
     symbol: str
     client_order_id: str = Field(alias="origClientOrderId")
-
-
-class CancelOrderBody(AsterModel):
-    symbol: str
-    order_id: int
 
 
 class OrderBody(AsterModel):
@@ -33,10 +30,6 @@ class OrderBody(AsterModel):
     nonce_microseconds: int | None = Field(None, alias="nonce")
     nonce_window_milliseconds: int = Field(10000, alias="nonceWindow")
 
-    @field_serializer("quantity", "price", "activation_price", check_fields=False, when_used="json-unless-none")
-    def serialize_amount(self, amount: Decimal) -> str:
-        return format(amount, "f")
-
 
 class MarketOrderBody(OrderBody):
     order_type: Literal[OrderType.MARKET] = Field(OrderType.MARKET, alias="type")
@@ -48,6 +41,13 @@ class LimitOrderBody(OrderBody):
     time_in_force: TimeInForce
 
 
+class StopMarketOrderBody(OrderBody):
+    order_type: Literal[OrderType.STOP_MARKET] = Field(OrderType.STOP_MARKET, alias="type")
+    time_in_force: Literal[TimeInForce.GOOD_TILL_CANCEL] = TimeInForce.GOOD_TILL_CANCEL
+    stop_price: Decimal
+    working_type: WorkingType
+
+
 class TrailingStopOrderBody(OrderBody):
     order_type: Literal[OrderType.TRAILING_STOP_MARKET] = Field(OrderType.TRAILING_STOP_MARKET, alias="type")
     time_in_force: Literal[TimeInForce.GOOD_TILL_CANCEL] = TimeInForce.GOOD_TILL_CANCEL
@@ -56,44 +56,40 @@ class TrailingStopOrderBody(OrderBody):
     working_type: WorkingType
 
 
-type NewOrder = MarketOrderBody | LimitOrderBody | TrailingStopOrderBody
+type NewOrder = MarketOrderBody | LimitOrderBody | StopMarketOrderBody | TrailingStopOrderBody
 
 
-class CanceledOrder(AsterModel):
+class OrderIdentifiers(AsterModel):
     symbol: str
     order_id: int
     client_order_id: str
+
+
+class CanceledOrder(OrderIdentifiers):
     status: Literal[OrderStatus.CANCELED]
 
 
-class OpenOrder(AsterModel):
-    symbol: str
-    order_id: int
-    client_order_id: str
+class OrderTerms(OrderIdentifiers):
     status: OrderStatus
     side: OrderSide
     position_side: PositionSide
     order_type: OrderType = Field(alias="type")
-    price: Decimal
     original_quantity: Decimal = Field(alias="origQty")
+
+
+class OpenOrder(OrderTerms):
+    price: Decimal
     stop_price: Decimal
     close_position: bool
 
 
-class Order(AsterModel):
-    symbol: str
-    order_id: int
-    client_order_id: str
-    status: OrderStatus
+class Order(OrderTerms):
     executed_quantity: Decimal = Field(alias="executedQty")
     average_price: Decimal = Field(alias="avgPrice")
     order_time_milliseconds: int | None = Field(None, alias="time")
-    original_quantity: Decimal = Field(alias="origQty")
-    side: OrderSide
-    position_side: PositionSide
-    order_type: OrderType = Field(alias="type")
     original_type: OrderType | None = Field(None, alias="origType")
     price: Decimal | None = None
+    stop_price: Decimal | None = None
     time_in_force: TimeInForce | None = None
     activation_price: Decimal | None = Field(None, alias="activatePrice")
     callback_rate_percent: Decimal | None = Field(None, alias="priceRate")

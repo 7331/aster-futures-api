@@ -6,7 +6,7 @@ from decimal import Decimal
 from aster_futures_api.client import open_httpx_client
 from aster_futures_api.enums import KlineInterval
 from aster_futures_api.market.models import (
-    AggregateTradesFromIdQuery,
+    AggregateTradesFromIDQuery,
     AggregateTradesQuery,
     FundingRatesQuery,
     KlinesQuery,
@@ -104,7 +104,7 @@ async def read_market() -> None:
             raise RuntimeError("Expected recent trades, funding and bars")
         next_aggregate_trade_id = aggregate_trades.result()[-1].aggregate_trade_id + 1
         next_aggregate_trades = await market.fetch_aggregate_trades(
-            query=AggregateTradesFromIdQuery(symbol=symbol, from_aggregate_trade_id=next_aggregate_trade_id, limit=2)
+            query=AggregateTradesFromIDQuery(symbol=symbol, from_aggregate_trade_id=next_aggregate_trade_id, limit=2)
         )
         if next_aggregate_trades and next_aggregate_trades[0].aggregate_trade_id < next_aggregate_trade_id:
             raise RuntimeError("Unexpected trade pagination")

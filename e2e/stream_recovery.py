@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from datetime import UTC, datetime
 
 from aster_futures_api.streams.enums import StreamEventKind
@@ -9,6 +9,7 @@ from aster_futures_api.streams.service import StreamsAPI
 import structlog
 import uvloop
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosedOK
 
 log = structlog.get_logger(__name__)
 RECOVERY_COUNT = 4
@@ -42,11 +43,13 @@ async def exercise_recovery() -> None:
             case 3:
                 await connection.wait_closed()
             case 4:
-                while connection.close_code is None:
-                    await connection.send(b"invalid")
-                    await connection.send('{"stream":"!markPrice@arr@1s","data":[]}')
-                    await connection.send(mark_message(1))
-                    await asyncio.sleep(0.25)
+                # The idle timeout closes the connection while this peer is still sending bad frames.
+                with suppress(ConnectionClosedOK):
+                    while connection.close_code is None:
+                        await connection.send(b"invalid")
+                        await connection.send('{"stream":"!markPrice@arr@1s","data":[]}')
+                        await connection.send(mark_message(1))
+                        await asyncio.sleep(0.25)
             case _:
                 await connection.wait_closed()
                 closed.set()
@@ -54,8 +57,9 @@ async def exercise_recovery() -> None:
     async with asyncio.timeout(45), serve(send_marks, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
         url = f"ws://127.0.0.1:{port}/stream?streams="
+        configuration = StreamSettings(stream_url=url, mark_timeout_seconds=1, reconnect_seconds=0)
         async with (
-            aclosing(StreamsAPI(configuration=StreamSettings(stream_url=url), on_event=events.append)) as streams,
+            aclosing(StreamsAPI(configuration=configuration, on_event=events.append)) as streams,
             aclosing(streams.stream_mark_prices()) as marks,
         ):
             for expected_connection in range(1, RECOVERY_COUNT + 2):

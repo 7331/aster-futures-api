@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from aster_futures_api.account.enums import MarginType
+from aster_futures_api.account.enums import MarginType, PositionMarginType
 from aster_futures_api.enums import OrderSide, PositionSide
 from aster_futures_api.models import AsterModel
 
@@ -51,7 +51,7 @@ class Position(AsterModel):
     liquidation_price: Decimal
     isolated_margin: Decimal
     leverage: Decimal
-    margin_type: Literal["cross", "isolated"]
+    margin_type: PositionMarginType
     unrealized_profit: Decimal = Field(alias="unRealizedProfit")
 
 

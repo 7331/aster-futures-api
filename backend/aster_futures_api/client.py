@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from math import inf
+from typing import override
 from urllib.parse import urlencode
 
 import httpx
@@ -19,7 +20,7 @@ class Signer:
         return max(now_microseconds, self.last_nonce_microseconds + 1)
 
     def sign(self, request_fields: httpx.QueryParams) -> bytes:
-        nonce = int(request_fields.get("nonce", self.next_nonce_microseconds()))
+        nonce = int(request_fields["nonce"]) if "nonce" in request_fields else self.next_nonce_microseconds()
         if nonce <= self.last_nonce_microseconds:
             raise ValueError("The order nonce must be newer than the previous request")
         self.last_nonce_microseconds = nonce
@@ -40,19 +41,38 @@ class Signer:
     def __call__(self, request: httpx.Request) -> httpx.Request:
         if not str(request.url).startswith("https://fapi.asterdex.com/fapi/v3/"):
             return request
+        extensions = request.extensions.copy()
+        headers = request.headers.copy()
         if request.method == "GET":
             signed_query = self.sign(request.url.params)
-            request.extensions["target"] = request.url.copy_with(query=signed_query).raw_path
-            return request
-        signed_form = self.sign(httpx.QueryParams(request.content))
-        request.headers.pop("Content-Length", None)
+            extensions["target"] = request.url.copy_with(query=signed_query).raw_path
+            content = request.content
+        else:
+            content = self.sign(httpx.QueryParams(request.content))
+            headers.pop("Content-Length", None)
         return httpx.Request(
             method=request.method,
             url=request.url,
-            headers=request.headers,
-            content=signed_form,
-            extensions=request.extensions,
+            headers=headers,
+            content=content,
+            extensions=extensions,
         )
+
+
+class SignedTransport(httpx.AsyncBaseTransport):
+    """Keep the signed copy inside the transport so HTTPX attaches the original to errors."""
+
+    def __init__(self, *, signer: Signer, transport: httpx.AsyncBaseTransport) -> None:
+        self.signer = signer
+        self.transport = transport
+
+    @override
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self.transport.handle_async_request(self.signer(request))
+
+    @override
+    async def aclose(self) -> None:
+        await self.transport.aclose()
 
 
 def open_httpx_client(
@@ -70,9 +90,12 @@ def open_httpx_client(
                 status_forcelist=[code for code in httpx.codes if httpx.codes.is_server_error(code)],
             ),
         )
+    else:
+        transport = SignedTransport(
+            signer=signer, transport=httpx.AsyncHTTPTransport() if transport is None else transport
+        )
     return httpx.AsyncClient(
         base_url="https://fapi.asterdex.com",
         timeout=httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 5)),
-        auth=signer,
         transport=transport,
     )
