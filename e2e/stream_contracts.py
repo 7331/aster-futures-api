@@ -3,6 +3,7 @@ from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from datetime import UTC, datetime
+from decimal import Decimal
 from http import HTTPStatus
 import unittest
 
@@ -51,11 +52,16 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
         *,
         on_event: Callable[[StreamEvent], None] | None = None,
         process_request: Callable[[ServerConnection, Request], Awaitable[Response | None]] | None = None,
+        reconnect_seconds: int = 0,
     ) -> StreamsAPI:
         server = await self.enterAsyncContext(serve(handler, "127.0.0.1", 0, process_request=process_request))
         port = server.sockets[0].getsockname()[1]
         streams = StreamsAPI(
-            configuration=StreamSettings(stream_url=f"ws://127.0.0.1:{port}/stream?streams="),
+            configuration=StreamSettings(
+                stream_url=f"ws://127.0.0.1:{port}/stream?streams=",
+                mark_timeout_seconds=1,
+                reconnect_seconds=reconnect_seconds,
+            ),
             on_event=on_event,
         )
         self.addAsyncCleanup(streams.aclose)
@@ -95,6 +101,29 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
             await streams.aclose()
             with self.assertRaises(StopAsyncIteration):
                 await anext(updates)
+
+    async def test_both_mark_feeds_distinguish_zero_missing_and_invalid_funding(self) -> None:
+        async def send_rates(connection: ServerConnection) -> None:
+            if connection.request is None:
+                raise RuntimeError("Missing WebSocket request")
+            channel = connection.request.path.removeprefix("/stream?streams=")
+            row = mark("BTCUSDT")
+            del row["r"]
+            rates: list[JsonValue] = ["", None, 0, "0", False, [], "bad", "-0.012"]
+            for data in [row, *({**row, "r": rate} for rate in rates)]:
+                await connection.send(
+                    FRAME.dump_json({"stream": channel, "data": [data] if channel == MARK_CHANNEL else data})
+                )
+            await connection.wait_closed()
+
+        events: list[StreamEvent] = []
+        streams = await self.open_streams(send_rates, on_event=events.append)
+        expected = [None, None, None, Decimal(0), Decimal(0), Decimal("-0.012")]
+        for feed in (streams.stream_mark_price(symbol="BTCUSDT"), streams.stream_mark_prices()):
+            events.clear()
+            async with asyncio.timeout(2), aclosing(feed) as updates:
+                self.assertEqual([(await anext(updates)).funding_rate for _ in expected], expected)
+            self.assertEqual(sum(event.dropped for event in events if event.reason == "invalid"), 3)
 
     async def test_kline_channel_outer_symbol_and_interval_must_agree(self) -> None:
         timestamp = current_milliseconds()
@@ -160,13 +189,13 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
             for symbol in ("ETHUSDT", "BTCUSDT", "BTCUSDT"):
                 await connection.send(FRAME.dump_json({"stream": "btcusdt@markPrice@1s", "data": mark(symbol)}))
                 if symbol == "BTCUSDT":
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(0.5)
             await connection.wait_closed()
 
         streams = await self.open_streams(send_one, on_event=events.append)
         async with asyncio.timeout(9), aclosing(streams.stream_mark_price(symbol="BTCUSDT")) as updates:
             self.assertEqual((await anext(updates)).symbol, "BTCUSDT")
-            await asyncio.sleep(5.1)
+            await asyncio.sleep(streams.configuration.mark_timeout_seconds + 0.1)
             self.assertEqual((await anext(updates)).symbol, "BTCUSDT")
         self.assertEqual(paths, ["/stream?streams=btcusdt@markPrice@1s"])
         self.assertEqual([event.kind for event in events], [StreamEventKind.BAD_MESSAGE, StreamEventKind.CONNECTED])
@@ -270,7 +299,7 @@ class StreamContracts(unittest.IsolatedAsyncioTestCase):
             if event.kind is StreamEventKind.RECONNECTING:
                 waiting.set()
 
-        streams = await self.open_streams(disconnect, on_event=observe)
+        streams = await self.open_streams(disconnect, on_event=observe, reconnect_seconds=3)
         async with asyncio.timeout(2), aclosing(streams.stream_mark_prices()) as updates:
             pending = asyncio.create_task(anext(updates))
             await waiting.wait()

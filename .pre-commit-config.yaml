@@ -78,7 +78,7 @@ repos:
         always_run: true
       - id: exchange-contracts
         name: Exercise the offline exchange and stream tests
-        entry: uv run --project backend --locked python -m unittest e2e.offline_exchange e2e.stream_contracts
+        entry: uv run --project backend --locked python -m unittest e2e.offline_exchange e2e.order_contracts e2e.stream_contracts
         language: system
         pass_filenames: false
         always_run: true

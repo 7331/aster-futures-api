@@ -5,7 +5,7 @@ import structlog
 
 from aster_futures_api.market.models import (
     AggregateTrade,
-    AggregateTradesFromIdQuery,
+    AggregateTradesFromIDQuery,
     AggregateTradesQuery,
     BookTicker,
     ExchangeInformation,
@@ -68,35 +68,38 @@ class MarketAPI:
         return Decimal(http_response.json()["remainingOpenableNotionalValue"])
 
     async def fetch_order_book_depth(self, *, query: OrderBookDepthQuery) -> OrderBook:
-        http_response = await self.httpx_client.get(url="/fapi/v3/depth", params=query.model_dump(by_alias=True))
-        logger.info("fetch_order_book_depth", query=query.model_dump(by_alias=True), response=http_response.text)
+        parameters = query.model_dump(by_alias=True)
+        http_response = await self.httpx_client.get(url="/fapi/v3/depth", params=parameters)
+        logger.info("fetch_order_book_depth", query=parameters, response=http_response.text)
         http_response.raise_for_status()
         return OrderBook.model_validate_json(http_response.content)
 
     async def fetch_aggregate_trades(
-        self, *, query: AggregateTradesQuery | AggregateTradesFromIdQuery
+        self, *, query: AggregateTradesQuery | AggregateTradesFromIDQuery
     ) -> list[AggregateTrade]:
-        http_response = await self.httpx_client.get(url="/fapi/v3/aggTrades", params=query.model_dump(by_alias=True))
-        logger.info("fetch_aggregate_trades", query=query.model_dump(by_alias=True), response=http_response.text)
+        parameters = query.model_dump(by_alias=True)
+        http_response = await self.httpx_client.get(url="/fapi/v3/aggTrades", params=parameters)
+        logger.info("fetch_aggregate_trades", query=parameters, response=http_response.text)
         http_response.raise_for_status()
         return [AggregateTrade.model_validate(trade) for trade in http_response.json()]
 
     async def fetch_funding_rates(self, *, query: FundingRatesQuery) -> list[FundingRate]:
-        http_response = await self.httpx_client.get(url="/fapi/v3/fundingRate", params=query.model_dump(by_alias=True))
-        logger.info("fetch_funding_rates", query=query.model_dump(by_alias=True), response=http_response.text)
+        parameters = query.model_dump(by_alias=True)
+        http_response = await self.httpx_client.get(url="/fapi/v3/fundingRate", params=parameters)
+        logger.info("fetch_funding_rates", query=parameters, response=http_response.text)
         http_response.raise_for_status()
         return [FundingRate.model_validate(funding_rate) for funding_rate in http_response.json()]
 
     async def fetch_klines(self, *, query: KlinesQuery) -> list[Kline]:
-        http_response = await self.httpx_client.get(url="/fapi/v3/klines", params=query.model_dump(by_alias=True))
-        logger.info("fetch_klines", query=query.model_dump(by_alias=True), response=http_response.text)
+        parameters = query.model_dump(by_alias=True)
+        http_response = await self.httpx_client.get(url="/fapi/v3/klines", params=parameters)
+        logger.info("fetch_klines", query=parameters, response=http_response.text)
         http_response.raise_for_status()
         return [Kline.model_validate(dict(zip(Kline.model_fields, row, strict=False))) for row in http_response.json()]
 
     async def fetch_mark_price_klines(self, *, query: MarkPriceKlinesQuery) -> list[Kline]:
-        http_response = await self.httpx_client.get(
-            url="/fapi/v3/markPriceKlines", params=query.model_dump(by_alias=True)
-        )
-        logger.info("fetch_mark_price_klines", query=query.model_dump(by_alias=True), response=http_response.text)
+        parameters = query.model_dump(by_alias=True)
+        http_response = await self.httpx_client.get(url="/fapi/v3/markPriceKlines", params=parameters)
+        logger.info("fetch_mark_price_klines", query=parameters, response=http_response.text)
         http_response.raise_for_status()
         return [Kline.model_validate(dict(zip(Kline.model_fields, row, strict=False))) for row in http_response.json()]

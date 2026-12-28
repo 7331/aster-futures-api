@@ -24,7 +24,6 @@ from aster_futures_api.market.models import (
 from aster_futures_api.market.service import MarketAPI
 from aster_futures_api.orders.enums import TimeInForce, WorkingType
 from aster_futures_api.orders.models import (
-    CancelOrderBody,
     LimitOrderBody,
     OrderQuery,
     StopMarketOrderBody,
@@ -102,9 +101,9 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         for reply in (httpx.Response(200, json={}), order_reply()):
             self.replies.append(reply)
             with self.assertRaises(ValueError):
-                await self.orders.cancel_order(body=CancelOrderBody(symbol=SYMBOL, order_id=7))
+                await self.orders.cancel_order(body=OrderQuery(symbol=SYMBOL, order_id=7))
         self.replies.append(order_reply(status="CANCELED"))
-        self.assertEqual((await self.orders.cancel_order(body=CancelOrderBody(symbol=SYMBOL, order_id=7))).order_id, 7)
+        self.assertEqual((await self.orders.cancel_order(body=OrderQuery(symbol=SYMBOL, order_id=7))).order_id, 7)
 
     async def test_no_post_retry_and_no_signed_query_in_diagnostics(self) -> None:
         self.replies.extend([httpx.Response(400, json={"code": -5022, "msg": "offline-marker"}), order_reply()])
@@ -120,6 +119,37 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         for marker in ("offline-marker", "signature=", "nonce=", "user="):
             self.assertNotIn(marker, repr(rejected.exception) + str(logs.output))
 
+    async def test_signed_parameters_stay_out_of_http_errors_and_redirects(self) -> None:
+        order = OrderQuery(symbol=SYMBOL, order_id=7)
+        requests = (
+            partial(self.orders.fetch_order, query=order),
+            partial(self.orders.place_order, body=ORDER),
+            partial(self.orders.cancel_order, body=order),
+        )
+        for submit in requests:
+            self.replies.append(httpx.Response(307, headers={"Location": "/offline-redirect"}))
+            with self.assertRaises(httpx.HTTPStatusError) as rejected:
+                await submit()
+            response = rejected.exception.response
+            self.assertIsNotNone(response.next_request)
+            self.next_failure = httpx.ReadTimeout("offline")
+            with self.assertRaises(httpx.ReadTimeout) as timeout:
+                await submit()
+            for request in (
+                rejected.exception.request,
+                response.request,
+                response.next_request,
+                timeout.exception.request,
+            ):
+                if request is None:
+                    self.fail("A redirect must include the next request")
+                self.assertNotIn("target", request.extensions)
+                self.assertNotIn("signature=", str(request.url))
+                self.assertNotIn(b"signature=", await request.aread())
+        self.assertEqual(len(self.queries), 6)
+        for fields in self.queries:
+            self.assertTrue(fields["signature"][0].startswith("0x"))
+
     async def test_every_method_logs_the_whole_reply_also_when_aster_rejects_it(self) -> None:
         trades = AggregateTradesQuery(
             symbol=SYMBOL, start_time_milliseconds=SENT, end_time_milliseconds=SENT + 1, limit=1
@@ -133,7 +163,7 @@ class OfflineExchange(unittest.IsolatedAsyncioTestCase):
         methods: list[Callable[[], Awaitable[object]]] = [
             self.orders.fetch_open_orders,
             partial(self.orders.fetch_order, query=OrderQuery(symbol=SYMBOL, order_id=7)),
-            partial(self.orders.cancel_order, body=CancelOrderBody(symbol=SYMBOL, order_id=7)),
+            partial(self.orders.cancel_order, body=OrderQuery(symbol=SYMBOL, order_id=7)),
             partial(self.orders.place_order, body=ORDER),
             self.account.fetch_balances,
             self.account.fetch_all_positions,

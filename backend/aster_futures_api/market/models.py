@@ -18,7 +18,7 @@ class AggregateTradesQuery(AsterModel):
     limit: int
 
 
-class AggregateTradesFromIdQuery(AsterModel):
+class AggregateTradesFromIDQuery(AsterModel):
     symbol: str
     from_aggregate_trade_id: int = Field(alias="fromId")
     limit: int

@@ -30,9 +30,15 @@ class OrderStatus(StrEnum):
     EXPIRED = "EXPIRED"
     REJECTED = "REJECTED"
 
-    @property
-    def is_final(self) -> bool:
-        return self not in {OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED}
+
+FINAL_ORDER_STATUSES = frozenset(
+    {
+        OrderStatus.FILLED,
+        OrderStatus.CANCELED,
+        OrderStatus.EXPIRED,
+        OrderStatus.REJECTED,
+    }
+)
 
 
 class KlineInterval(StrEnum):

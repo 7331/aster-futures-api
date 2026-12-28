@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import aclosing
 from datetime import UTC, datetime
 from ssl import SSLCertVerificationError
@@ -25,6 +25,8 @@ logger = structlog.get_logger(__name__)
 
 
 class StreamClient:
+    """Opens the sockets for a group of subscriptions and closes them together."""
+
     def __init__(self, *, configuration: StreamSettings, on_event: Callable[[StreamEvent], None] | None) -> None:
         self.configuration = configuration
         self.on_event = on_event
@@ -59,8 +61,15 @@ class StreamClient:
         finally:
             self.openings.discard(opening)
 
+    def subscribe(self, channels: Iterable[str], *, label: str, idle_seconds: int | None = None) -> Subscription:
+        return Subscription(
+            client=self, channels=tuple(dict.fromkeys(channels)), label=label, idle_seconds=idle_seconds
+        )
+
 
 class Subscription:
+    """Keeps a channel group's deadlines and last accepted timestamps across reconnects."""
+
     def __init__(
         self,
         *,
@@ -70,12 +79,11 @@ class Subscription:
         idle_seconds: int | None = None,
     ) -> None:
         self.client = client
-        self.configuration = client.configuration
         self.channels = channels
-        self.url = str(self.configuration.stream_url) + quote("/".join(channels), safe="/!@")
+        self.url = client.configuration.stream_url + quote("/".join(channels), safe="/!@")
         self.label = label
         self.idle_seconds = idle_seconds
-        self.delay_seconds = self.configuration.reconnect_seconds
+        self.delay_seconds = client.configuration.reconnect_seconds
         self.reconnecting = False
         self.reason = "closed"
         self.next_warning = 0.0
@@ -89,18 +97,17 @@ class Subscription:
 
     def report_bad_message(self, *, reason: str, dropped: int = 1) -> None:
         self.report_event(kind=StreamEventKind.BAD_MESSAGE, reason=reason, dropped=dropped)
-        now = asyncio.get_running_loop().time()
-        if now >= self.next_warning:
+        if (now := asyncio.get_running_loop().time()) >= self.next_warning:
             logger.warning(
                 "stream_bad_message", stream=self.label, channel=self.channels[0], reason=reason, dropped=dropped
             )
-            self.next_warning = now + self.configuration.warning_interval_seconds
+            self.next_warning = now + self.client.configuration.warning_interval_seconds
 
     def rejection_reason(self, update: MarketUpdate, *, now_milliseconds: int) -> str | None:
         age = abs(now_milliseconds - update.event_time_milliseconds)
         if self.idle_seconds is not None and age > self.idle_seconds * 1_000:
             return "stale"
-        if update.event_time_milliseconds < self.last_event_times.get(update.symbol, 0):
+        if (last := self.last_event_times.get(update.symbol)) is not None and update.event_time_milliseconds < last:
             return "out_of_order"
         return None
 
@@ -122,9 +129,17 @@ class Subscription:
         self.last_event_times[update.symbol] = update.event_time_milliseconds
         return True
 
+    def read_mark(self, data: object) -> MarkPriceUpdate:
+        # Aster also uses an empty string when the funding rate is unavailable. Zero is a reported rate.
+        match data:
+            case {"r": ""}:
+                data = {**data, "r": None}
+            case {"funding_rate": ""}:
+                data = {**data, "funding_rate": None}
+        return MarkPriceUpdate.model_validate(data)
+
     def select_marks(self, data: object) -> tuple[MarkPriceUpdate, ...] | None:
-        updates = TypeAdapter(list[JsonValue]).validate_python(data)
-        if not updates:
+        if not (updates := TypeAdapter(list[JsonValue]).validate_python(data)):
             self.report_bad_message(reason="empty")
             return None
         now_milliseconds = round(datetime.now(UTC).timestamp() * 1_000)
@@ -132,7 +147,7 @@ class Subscription:
         dropped = dict.fromkeys(("invalid", "stale", "duplicate", "out_of_order"), 0)
         for row in updates:
             try:
-                update = MarkPriceUpdate.model_validate(row)
+                update = self.read_mark(row)
             except ValidationError:
                 dropped["invalid"] += 1
                 continue
@@ -190,7 +205,7 @@ class Subscription:
             async with asyncio.timeout(self.delay_seconds):
                 await self.client.closed.wait()
         except TimeoutError:
-            self.delay_seconds = min(self.delay_seconds * 2, self.configuration.maximum_reconnect_seconds)
+            self.delay_seconds = min(self.delay_seconds * 2, self.client.configuration.maximum_reconnect_seconds)
 
     def report_connected(self) -> None:
         kind = StreamEventKind.RECOVERED if self.reconnecting else StreamEventKind.CONNECTED
@@ -201,7 +216,7 @@ class Subscription:
             channel=self.channels[0],
             stream_count=len(self.channels),
         )
-        self.delay_seconds = self.configuration.reconnect_seconds
+        self.delay_seconds = self.client.configuration.reconnect_seconds
 
     async def receive_message(self, connection: ClientConnection, *, deadline: float | None) -> StreamMessage | None:
         loop = asyncio.get_running_loop()

@@ -52,21 +52,22 @@ class AccountAPI:
         return [LeverageBrackets.model_validate(brackets) for brackets in http_response.json()]
 
     async def fetch_user_trades(self, *, query: UserTradesQuery) -> list[UserTrade]:
-        http_response = await self.httpx_client.get(
-            url="/fapi/v3/userTrades", params=query.model_dump(by_alias=True, exclude_none=True)
-        )
-        logger.info("fetch_user_trades", query=query.model_dump(by_alias=True), response=http_response.text)
+        parameters = query.model_dump(by_alias=True, exclude_none=True)
+        http_response = await self.httpx_client.get(url="/fapi/v3/userTrades", params=parameters)
+        logger.info("fetch_user_trades", query=parameters, response=http_response.text)
         http_response.raise_for_status()
         return [UserTrade.model_validate(user_trade) for user_trade in http_response.json()]
 
     async def set_margin_type(self, *, body: MarginTypeBody) -> MarginTypeChange:
-        http_response = await self.httpx_client.post(url="/fapi/v3/marginType", data=body.model_dump(by_alias=True))
-        logger.info("set_margin_type", body=body.model_dump(by_alias=True), response=http_response.text)
+        form = body.model_dump(by_alias=True)
+        http_response = await self.httpx_client.post(url="/fapi/v3/marginType", data=form)
+        logger.info("set_margin_type", body=form, response=http_response.text)
         http_response.raise_for_status()
         return MarginTypeChange.model_validate_json(http_response.content)
 
     async def set_leverage(self, *, body: LeverageBody) -> LeverageChange:
-        http_response = await self.httpx_client.post(url="/fapi/v3/leverage", data=body.model_dump(by_alias=True))
-        logger.info("set_leverage", body=body.model_dump(by_alias=True), response=http_response.text)
+        form = body.model_dump(by_alias=True)
+        http_response = await self.httpx_client.post(url="/fapi/v3/leverage", data=form)
+        logger.info("set_leverage", body=form, response=http_response.text)
         http_response.raise_for_status()
         return LeverageChange.model_validate_json(http_response.content)
